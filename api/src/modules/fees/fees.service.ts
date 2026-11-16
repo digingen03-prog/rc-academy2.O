@@ -25,6 +25,138 @@ import { Decimal } from '@prisma/client/runtime/library';
 import { SalaryService } from '../salary/salary.service';
 import { FeesProofService } from './fees-proof.service';
 
+export interface ParsedCycle {
+  year: number;
+  month: number;
+  cycleLabel: string;
+  cycleLabelLower: string;
+  startOfMonth: Date;
+  endOfMonth: Date;
+}
+
+export function parseBillingCycle(cycleStr?: string | null): ParsedCycle | null {
+  if (!cycleStr || !cycleStr.trim() || cycleStr.toUpperCase() === 'ALL') return null;
+  const trimmed = cycleStr.trim();
+  const d = new Date(trimmed);
+  if (isNaN(d.getTime())) return null;
+
+  const year = d.getFullYear();
+  const month = d.getMonth();
+  const cycleLabel = d.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  const cycleLabelLower = cycleLabel.toLowerCase();
+  const startOfMonth = new Date(year, month, 1, 0, 0, 0, 0);
+  const endOfMonth = new Date(year, month + 1, 0, 23, 59, 59, 999);
+
+  return {
+    year,
+    month,
+    cycleLabel,
+    cycleLabelLower,
+    startOfMonth,
+    endOfMonth,
+  };
+}
+
+export function getMonthlyDueDate(targetMonth?: Date | string | null): Date {
+  let base: Date;
+  if (!targetMonth) {
+    base = new Date();
+  } else if (typeof targetMonth === 'string') {
+    const parsed = new Date(targetMonth);
+    base = isNaN(parsed.getTime()) ? new Date() : parsed;
+  } else {
+    base = targetMonth;
+  }
+
+  const year = base.getFullYear();
+  const month = base.getMonth();
+  const now = new Date();
+
+  const isCurrentMonth = now.getFullYear() === year && now.getMonth() === month;
+  const day = isCurrentMonth && now.getDate() > 10
+    ? new Date(year, month + 1, 0).getDate()
+    : 10;
+
+  return new Date(year, month, day, 23, 59, 59, 999);
+}
+
+export function isInvoiceInBillingCycle(inv: any, cycle: ParsedCycle): boolean {
+  if (!cycle) return true;
+
+  const bp = (inv.billingPeriod || '').toLowerCase().trim();
+
+  // 1. Exact match or contains cycle label (e.g. "november 2026")
+  if (bp === cycle.cycleLabelLower || bp.includes(cycle.cycleLabelLower)) {
+    return true;
+  }
+
+  // 2. Check configuration snapshot or line descriptions
+  if (inv.configurationSnapshot && typeof inv.configurationSnapshot === 'object') {
+    const snap = inv.configurationSnapshot as any;
+    if (snap.billingCycle && String(snap.billingCycle).toLowerCase().trim() === cycle.cycleLabelLower) {
+      return true;
+    }
+  }
+  if (Array.isArray(inv.lines)) {
+    const lineMatch = inv.lines.some((l: any) =>
+      l.description && l.description.toLowerCase().includes(cycle.cycleLabelLower),
+    );
+    if (lineMatch) return true;
+  }
+
+  // 3. If the invoice was paid, check the payment notes allocated to this invoice
+  if (Array.isArray(inv.allocations) && inv.allocations.length > 0) {
+    const allocCycleMatch = inv.allocations.some((a: any) => {
+      const p = a.payment;
+      if (!p) return false;
+      if (p.notes && p.notes.toLowerCase().includes(`[cycle: ${cycle.cycleLabelLower}]`)) {
+        return true;
+      }
+      return false;
+    });
+    if (allocCycleMatch) return true;
+
+    const allocOtherCycle = inv.allocations.some((a: any) => {
+      const p = a.payment;
+      if (!p || !p.notes) return false;
+      const m = p.notes.match(/\[Cycle:\s*([^\]]+)\]/i);
+      return m && m[1].toLowerCase().trim() !== cycle.cycleLabelLower;
+    });
+    if (allocOtherCycle) return false;
+  }
+
+  // 4. If billingPeriod explicitly specifies another month, exclude it
+  const otherMonthMatch = bp.match(/(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}/i);
+  if (otherMonthMatch && otherMonthMatch[0].toLowerCase() !== cycle.cycleLabelLower) {
+    return false;
+  }
+
+  // 5. Fallback for monthly invoices: anchor strictly to the month of creation (createdAt).
+  // IMPORTANT: Do NOT use dueDate because rolling 30-day dueDate causes cross-month bleeding!
+  const invCreated = new Date(inv.createdAt);
+  if (invCreated >= cycle.startOfMonth && invCreated <= cycle.endOfMonth) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isPaymentInBillingCycle(payment: any, cycle: ParsedCycle): boolean {
+  if (!cycle) return true;
+
+  // 1. Explicit cycle in notes: "[Cycle: November 2026]"
+  if (payment.notes) {
+    const cycleMatch = payment.notes.match(/\[Cycle:\s*([^\]]+)\]/i);
+    if (cycleMatch) {
+      return cycleMatch[1].trim().toLowerCase() === cycle.cycleLabelLower;
+    }
+  }
+
+  // 2. Fallback to payment date (paidAt) within the calendar month
+  const paidDate = new Date(payment.paidAt);
+  return paidDate >= cycle.startOfMonth && paidDate <= cycle.endOfMonth;
+}
+
 @Injectable()
 export class FeesService {
   private readonly logger = new Logger(FeesService.name);
@@ -606,8 +738,7 @@ export class FeesService {
         }
       }
 
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + 30);
+      const dueDate = getMonthlyDueDate();
 
       const scopeDetail =
         tier === 'ALL'
@@ -1121,8 +1252,7 @@ export class FeesService {
       }
     }
 
-    const dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + 30); // 30 days due date default
+    const dueDate = getMonthlyDueDate(effectiveBillingPeriod);
 
     const scopeSuffix =
       enrolledSubjectNames.length > 0
@@ -1238,12 +1368,14 @@ export class FeesService {
   // 4. PAYMENTS & ALLOCATIONS
   // ==========================================
 
-  async getPayments(query: { studentId?: string; status?: PaymentStatus }) {
+  async getPayments(query: { studentId?: string; status?: PaymentStatus; billingCycle?: string }) {
     const where: any = {};
     if (query.studentId) where.studentId = query.studentId;
     if (query.status) where.status = query.status;
 
-    return this.prisma.payment.findMany({
+    const parsedCycle = parseBillingCycle(query.billingCycle);
+
+    const payments = await this.prisma.payment.findMany({
       where,
       orderBy: { paidAt: 'desc' },
       include: {
@@ -1264,6 +1396,12 @@ export class FeesService {
         },
       },
     });
+
+    if (parsedCycle) {
+      return payments.filter((p) => isPaymentInBillingCycle(p, parsedCycle));
+    }
+
+    return payments;
   }
 
   async getPaymentById(id: string) {
@@ -1395,12 +1533,14 @@ export class FeesService {
                 }
 
                 const invoiceNumber = await this.generateNextInvoiceNumber(tx);
-                const dueDate = new Date();
-                dueDate.setDate(dueDate.getDate() + 30);
+                const cycleMatch = dto.notes ? dto.notes.match(/\[Cycle:\s*([^\]]+)\]/i) : null;
+                const targetCycle = cycleMatch ? cycleMatch[1].trim() : null;
+                const dueDate = getMonthlyDueDate(targetCycle);
+                const effectiveBillingPeriod = targetCycle || config.billingPeriod || 'MONTHLY';
 
                 const subNames = classEnrollments.map((e) => e.subject?.name).filter(Boolean).join(', ');
                 const scopeDesc = subNames ? ` (${subNames})` : ' (All Subjects)';
-                const description = `${targetEnrollment.batch.class.name} - ${targetEnrollment.batch.name}${scopeDesc} [${config.billingPeriod}]`;
+                const description = `${targetEnrollment.batch.class.name} - ${targetEnrollment.batch.name}${scopeDesc} [${effectiveBillingPeriod}]`;
 
                 const totalAmount = config.amount;
                 const discount = new Decimal(discountAmount);
@@ -1415,13 +1555,17 @@ export class FeesService {
                     batchId: targetEnrollment.batchId,
                     subjectId: subjectIds.length === 1 ? subjectIds[0] : null,
                     courseFeeConfigId: config.id,
-                    billingPeriod: config.billingPeriod,
+                    billingPeriod: effectiveBillingPeriod,
                     totalAmount,
                     discountAmount: discount,
                     paidAmount: new Decimal(0),
                     balanceAmount: netPayable,
                     status: InvoiceStatus.UNPAID,
                     dueDate,
+                    configurationSnapshot: {
+                      billingCycle: targetCycle,
+                      configSnapshot: config,
+                    },
                     lines: {
                       create: [
                         {
@@ -1723,12 +1867,14 @@ export class FeesService {
               }
 
               const invoiceNumber = await this.generateNextInvoiceNumber(tx);
-              const dueDate = new Date();
-              dueDate.setDate(dueDate.getDate() + 30);
+              const cycleMatch = dto.notes ? dto.notes.match(/\[Cycle:\s*([^\]]+)\]/i) : null;
+              const targetCycle = cycleMatch ? cycleMatch[1].trim() : null;
+              const dueDate = getMonthlyDueDate(targetCycle);
+              const effectiveBillingPeriod = targetCycle || config.billingPeriod || 'MONTHLY';
 
               const subNames = enrollments.map((e) => e.subject?.name).filter(Boolean).join(', ');
               const scopeDesc = subNames ? ` (${subNames})` : ' (All Subjects)';
-              const description = `${primaryEn.batch.class.name} - ${primaryEn.batch.name}${scopeDesc} [${config.billingPeriod}]`;
+              const description = `${primaryEn.batch.class.name} - ${primaryEn.batch.name}${scopeDesc} [${effectiveBillingPeriod}]`;
 
               const totalAmount = config.amount;
               const discount = new Decimal(discountAmount);
@@ -1743,13 +1889,17 @@ export class FeesService {
                   batchId: primaryEn.batchId,
                   subjectId: subjectIds.length === 1 ? subjectIds[0] : null,
                   courseFeeConfigId: config.id,
-                  billingPeriod: config.billingPeriod,
+                  billingPeriod: effectiveBillingPeriod,
                   totalAmount,
                   discountAmount: discount,
                   paidAmount: new Decimal(0),
                   balanceAmount: netPayable,
                   status: InvoiceStatus.UNPAID,
                   dueDate,
+                  configurationSnapshot: {
+                    billingCycle: targetCycle,
+                    configSnapshot: config,
+                  },
                   lines: {
                     create: [
                       {
@@ -1978,7 +2128,9 @@ export class FeesService {
   // 5. STUDENT CONSOLIDATED FEE ACCOUNT
   // ==========================================
 
-  async getStudentFeeAccount(studentId: string) {
+  async getStudentFeeAccount(studentId: string, billingCycle?: string) {
+    const parsedCycle = parseBillingCycle(billingCycle);
+
     const student = await this.prisma.student.findUnique({
       where: { id: studentId },
       include: {
@@ -2041,11 +2193,16 @@ export class FeesService {
       enrolledClassesMap.set(en.batch.class.id, list);
     }
 
+    // Filter student invoices by target billing cycle if specified
+    const cycleScopedInvoices = parsedCycle
+      ? student.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle))
+      : student.feeInvoices;
+
     // Deduplicate unpaid invoices by Standard (classId) so students never get billed multiple times per subject,
     // and ensure any unpaid invoice follows the configured Standard Fee Rule amount
     const effectiveStudentInvoices: typeof student.feeInvoices = [];
     const seenUnpaidClassIds = new Set<string>();
-    for (const inv of student.feeInvoices) {
+    for (const inv of cycleScopedInvoices) {
       if (inv.paidAmount.gt(0) || inv.allocations.length > 0 || !inv.classId) {
         effectiveStudentInvoices.push(inv);
         if (inv.classId) seenUnpaidClassIds.add(inv.classId);
@@ -2182,7 +2339,7 @@ export class FeesService {
     );
 
     for (const [classId, enrollments] of enrolledClassesMap.entries()) {
-      const hasInvoiceForClass = student.feeInvoices.some((inv) => inv.classId === classId);
+      const hasInvoiceForClass = effectiveStudentInvoices.some((inv) => inv.classId === classId);
       if (!hasInvoiceForClass) {
         const primaryEn = enrollments[0];
         const subjectIds = enrollments.map((e) => e.subjectId).filter(Boolean) as string[];
@@ -2221,12 +2378,14 @@ export class FeesService {
           consolidatedDiscounts = consolidatedDiscounts.add(discount);
 
           const subNames = enrollments.map((e) => e.subject?.name).filter(Boolean).join(', ');
-          const dueDate = new Date();
-          dueDate.setDate(dueDate.getDate() + 30);
+          const dueDate = getMonthlyDueDate(parsedCycle ? parsedCycle.startOfMonth : new Date());
+          const targetCycleLabel = parsedCycle ? parsedCycle.cycleLabel : config.billingPeriod;
+          const isOverdue = dueDate < now && netPayable.gt(0);
+          if (isOverdue) hasOverdue = true;
 
           courseAccounts.push({
             invoiceId: `rule-${config.id}-${primaryEn.id}`,
-            invoiceNumber: `RULE-${config.billingPeriod}`,
+            invoiceNumber: `RULE-${targetCycleLabel}`,
             courseId: classId,
             courseName: primaryEn.batch.class.name,
             courseCode: primaryEn.batch.class.code,
@@ -2235,7 +2394,7 @@ export class FeesService {
             batchId: primaryEn.batchId,
             batchName: primaryEn.batch.name,
             enrollmentId: primaryEn.id,
-            billingPeriod: config.billingPeriod,
+            billingPeriod: targetCycleLabel,
             totalAmount: totalAmount.toNumber(),
             discountAmount: discount.toNumber(),
             paidAmount: 0,
@@ -2243,11 +2402,11 @@ export class FeesService {
             status: InvoiceStatus.UNPAID,
             dueDate: dueDate.toISOString().split('T')[0],
             nextInstallmentDueDate: null,
-            isOverdue: false,
+            isOverdue,
             lines: [
               {
                 id: `line-${config.id}`,
-                description: `${primaryEn.batch.class.name} (${subNames || 'All Subjects'}) [${config.billingPeriod}]`,
+                description: `${primaryEn.batch.class.name} (${subNames || 'All Subjects'}) [${targetCycleLabel}]`,
                 amount: totalAmount.toNumber(),
               },
             ],
@@ -2461,6 +2620,12 @@ export class FeesService {
               class: true,
               subject: true,
               batch: true,
+              allocations: {
+                where: { isReversed: false },
+                include: {
+                  payment: true,
+                },
+              },
             },
           },
         },
@@ -2496,29 +2661,11 @@ export class FeesService {
       const now = new Date();
 
       let targetInvoices = s.feeInvoices;
-      if (query.billingCycle) {
-        const cycle = query.billingCycle.trim();
-        const cycleLower = cycle.toLowerCase();
-        const parsedDate = new Date(cycle);
-        const hasValidDate = !isNaN(parsedDate.getTime());
-
-        targetInvoices = s.feeInvoices.filter((inv) => {
-          const bp = (inv.billingPeriod || '').toLowerCase();
-          if (bp === cycleLower || bp.includes(cycleLower)) return true;
-          if (hasValidDate) {
-            const startOfMonth = new Date(parsedDate.getFullYear(), parsedDate.getMonth(), 1);
-            const endOfMonth = new Date(parsedDate.getFullYear(), parsedDate.getMonth() + 1, 0, 23, 59, 59, 999);
-            const invDue = new Date(inv.dueDate);
-            const invCreated = new Date(inv.createdAt);
-            if (
-              (invDue >= startOfMonth && invDue <= endOfMonth) ||
-              (invCreated >= startOfMonth && invCreated <= endOfMonth)
-            ) {
-              return true;
-            }
-          }
-          return false;
-        });
+      if (query.billingCycle && query.billingCycle !== 'ALL') {
+        const parsedCycle = parseBillingCycle(query.billingCycle);
+        if (parsedCycle) {
+          targetInvoices = s.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle));
+        }
       }
 
       // Group active enrollments by class to resolve pricing rules for each Standard
@@ -2775,19 +2922,24 @@ export class FeesService {
   // 6. FINANCE DASHBOARD & AGGREGATE SUMMARY
   // ==========================================
 
-  async getFinanceDashboardSummary() {
-    const invoiceAgg = await this.prisma.feeInvoice.aggregate({
-      where: { status: { not: InvoiceStatus.CANCELLED } },
-      _sum: {
-        totalAmount: true,
-        paidAmount: true,
-        balanceAmount: true,
-        discountAmount: true,
+  async getFinanceDashboardSummary(billingCycle?: string) {
+    const parsedCycle = parseBillingCycle(billingCycle);
+
+    // Fetch payments with allocations and course associations
+    const allPayments = await this.prisma.payment.findMany({
+      include: {
+        allocations: {
+          where: { isReversed: false },
+          include: { invoice: true },
+        },
       },
-      _count: { id: true },
     });
 
-    const payments = await this.prisma.payment.findMany();
+    // Filter payments by target monthly billing cycle if specified
+    const payments = parsedCycle
+      ? allPayments.filter((p) => isPaymentInBillingCycle(p, parsedCycle))
+      : allPayments;
+
     let totalCollected = new Decimal(0);
     let totalReversed = new Decimal(0);
     for (const p of payments) {
@@ -2799,17 +2951,6 @@ export class FeesService {
     }
 
     const now = new Date();
-    const overdueAgg = await this.prisma.feeInvoice.aggregate({
-      where: {
-        status: { in: [InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL] },
-        dueDate: { lt: now },
-      },
-      _sum: {
-        balanceAmount: true,
-      },
-      _count: { id: true },
-    });
-
     const classes = await this.prisma.class.findMany({
       include: {
         batches: {
@@ -2839,15 +2980,19 @@ export class FeesService {
           include: {
             allocations: {
               where: { isReversed: false },
+              include: { payment: true },
             },
+            lines: true,
           },
         },
       },
     });
 
+    let totalOverdueForCycle = new Decimal(0);
+    let totalOverdueCountForCycle = 0;
+
     const courseBreakdown = classes.map((c) => {
       let invoiced = new Decimal(0);
-      let collected = new Decimal(0);
       let outstanding = new Decimal(0);
 
       // Collect unique active student enrollments for fee rule computation
@@ -2964,15 +3109,37 @@ export class FeesService {
         return config;
       };
 
-      // Deduplicate unpaid invoices per student in this class and follow the configured Fee Rule amount
+      // Filter class invoices by cycle
+      const cycleInvoices = parsedCycle
+        ? c.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle))
+        : c.feeInvoices;
+
+      // Calculate payments collected for this specific class in this cycle
+      let classCollected = new Decimal(0);
+      for (const p of payments) {
+        if (p.status === PaymentStatus.COMPLETED) {
+          for (const alloc of p.allocations) {
+            if (alloc.invoice?.classId === c.id) {
+              classCollected = classCollected.add(alloc.allocatedAmount);
+            }
+          }
+        }
+      }
+
+      // Check overdue invoices in this class for this cycle
+      for (const inv of cycleInvoices) {
+        if (inv.dueDate < now && ([InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL] as InvoiceStatus[]).includes(inv.status)) {
+          totalOverdueForCycle = totalOverdueForCycle.add(inv.balanceAmount);
+          totalOverdueCountForCycle++;
+        }
+      }
+
+      // Deduplicate invoices per student in this class and follow the configured Fee Rule amount
       const seenUnpaidStudentIds = new Set<string>();
-      for (const inv of c.feeInvoices) {
+      for (const inv of cycleInvoices) {
         if (inv.paidAmount.gt(0) || inv.allocations.length > 0) {
           invoiced = invoiced.add(inv.totalAmount);
           outstanding = outstanding.add(inv.balanceAmount);
-          for (const alloc of inv.allocations) {
-            collected = collected.add(alloc.allocatedAmount);
-          }
           seenUnpaidStudentIds.add(inv.studentId);
         } else if (!seenUnpaidStudentIds.has(inv.studentId)) {
           seenUnpaidStudentIds.add(inv.studentId);
@@ -3028,10 +3195,8 @@ export class FeesService {
       }
 
       const isAutoBase = invoiced.lte(0) && autoCurrentMonthBaseAmount.gt(0);
-      const effectiveInvoiced = invoiced.gt(0) ? invoiced : autoCurrentMonthBaseAmount;
-      const effectiveOutstanding = invoiced.gt(0)
-        ? outstanding
-        : Decimal.max(0, autoCurrentMonthBaseAmount.sub(collected));
+      const effectiveInvoiced = autoCurrentMonthBaseAmount.gt(0) ? autoCurrentMonthBaseAmount : invoiced;
+      const effectiveOutstanding = Decimal.max(0, effectiveInvoiced.sub(classCollected));
 
       return {
         courseId: c.id,
@@ -3039,11 +3204,11 @@ export class FeesService {
         courseCode: c.code,
         invoiced: invoiced.toNumber(),
         effectiveInvoiced: effectiveInvoiced.toNumber(),
-        collected: collected.toNumber(),
-        outstanding: outstanding.toNumber(),
+        collected: classCollected.toNumber(),
+        outstanding: effectiveOutstanding.toNumber(),
         effectiveOutstanding: effectiveOutstanding.toNumber(),
         collectionRate: effectiveInvoiced.gt(0)
-          ? Math.round((collected.toNumber() / effectiveInvoiced.toNumber()) * 100)
+          ? Math.round((classCollected.toNumber() / effectiveInvoiced.toNumber()) * 100)
           : 0,
         enrolledStudentsCount: enrolledCount,
         hasFeeRule,
@@ -3062,7 +3227,6 @@ export class FeesService {
 
     const totalAutoBase = courseBreakdown.reduce((acc, c) => acc + c.autoCurrentMonthBaseAmount, 0);
     const totalCourseInvoiced = courseBreakdown.reduce((acc, c) => acc + c.invoiced, 0);
-    const totalCourseOutstanding = courseBreakdown.reduce((acc, c) => acc + c.outstanding, 0);
     const totalEffectiveInvoiced = courseBreakdown.reduce((acc, c) => acc + c.effectiveInvoiced, 0);
     const totalEffectiveOutstanding = courseBreakdown.reduce((acc, c) => acc + c.effectiveOutstanding, 0);
     const hasAnyInvoices = totalCourseInvoiced > 0;
@@ -3071,16 +3235,16 @@ export class FeesService {
 
     return {
       kpis: {
-        totalInvoiced: totalCourseInvoiced,
+        totalInvoiced: totalEffectiveInvoiced,
         effectiveTotalInvoiced: totalEffectiveInvoiced,
         totalCollected: totalCollected.toNumber(),
-        outstandingReceivables: totalCourseOutstanding,
+        outstandingReceivables: totalEffectiveOutstanding,
         effectiveOutstandingReceivables: totalEffectiveOutstanding,
-        overdueAmount: (overdueAgg._sum.balanceAmount || new Decimal(0)).toNumber(),
+        overdueAmount: totalOverdueForCycle.toNumber(),
         totalReversals: totalReversed.toNumber(),
-        totalDiscounts: (invoiceAgg._sum.discountAmount || new Decimal(0)).toNumber(),
-        totalInvoicesCount: invoiceAgg._count.id || 0,
-        overdueInvoicesCount: overdueAgg._count.id || 0,
+        totalDiscounts: 0,
+        totalInvoicesCount: courseBreakdown.reduce((acc, c) => acc + c.enrolledStudentsCount, 0),
+        overdueInvoicesCount: totalOverdueCountForCycle,
         totalPaymentsCount: payments.length,
         pendingExceptionsCount: exceptions.length,
         autoCurrentMonthBaseAmount: totalAutoBase,
@@ -3132,13 +3296,15 @@ export class FeesService {
     });
   }
 
-  async getInvoices(query: { studentId?: string; status?: InvoiceStatus; classId?: string }) {
+  async getInvoices(query: { studentId?: string; status?: InvoiceStatus; classId?: string; billingCycle?: string }) {
     const where: any = {};
     if (query.studentId) where.studentId = query.studentId;
     if (query.status) where.status = query.status;
     if (query.classId) where.classId = query.classId;
 
-    return this.prisma.feeInvoice.findMany({
+    const parsedCycle = parseBillingCycle(query.billingCycle);
+
+    const invoices = await this.prisma.feeInvoice.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       include: {
@@ -3157,6 +3323,12 @@ export class FeesService {
         },
       },
     });
+
+    if (parsedCycle) {
+      return invoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle));
+    }
+
+    return invoices;
   }
 
   async getInvoiceById(id: string) {

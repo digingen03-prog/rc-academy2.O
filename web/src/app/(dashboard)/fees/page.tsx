@@ -593,9 +593,13 @@ export default function FeesPage() {
   // Data Fetching
   // ====================================================
 
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = async (cycleOverride?: string) => {
     try {
-      const data: any = await ApiClient.fetch('/fees/dashboard-summary');
+      const cycle = cycleOverride !== undefined ? cycleOverride : filterBillingCycle;
+      const params = new URLSearchParams();
+      if (cycle) params.append('billingCycle', cycle);
+
+      const data: any = await ApiClient.fetch(`/fees/dashboard-summary?${params.toString()}`);
       if (data) {
         setDashboardKpis(data.kpis);
         setCourseBreakdown(data.courseBreakdown || []);
@@ -632,9 +636,13 @@ export default function FeesPage() {
     }
   };
 
-  const fetchInvoices = async () => {
+  const fetchInvoices = async (cycleOverride?: string) => {
     try {
-      const data: any = await ApiClient.fetch('/fees/invoices');
+      const cycle = cycleOverride !== undefined ? cycleOverride : filterBillingCycle;
+      const params = new URLSearchParams();
+      if (cycle) params.append('billingCycle', cycle);
+
+      const data: any = await ApiClient.fetch(`/fees/invoices?${params.toString()}`);
       if (data) {
         setInvoicesList(data);
         // Extract adjustments
@@ -659,9 +667,13 @@ export default function FeesPage() {
     }
   };
 
-  const fetchPayments = async () => {
+  const fetchPayments = async (cycleOverride?: string) => {
     try {
-      const data: any = await ApiClient.fetch('/fees/payments');
+      const cycle = cycleOverride !== undefined ? cycleOverride : filterBillingCycle;
+      const params = new URLSearchParams();
+      if (cycle) params.append('billingCycle', cycle);
+
+      const data: any = await ApiClient.fetch(`/fees/payments?${params.toString()}`);
       if (data) {
         setPaymentsList(data);
       }
@@ -711,12 +723,13 @@ export default function FeesPage() {
 
   const reloadAll = async () => {
     setLoading(true);
+    const curCycle = filterBillingCycle || getCurrentMonthBillingCycle();
     await Promise.all([
-      fetchDashboardData(),
-      fetchStudentAccounts(filterBillingCycle || getCurrentMonthBillingCycle()),
+      fetchDashboardData(curCycle),
+      fetchStudentAccounts(curCycle),
       fetchCourseConfigs(),
-      fetchInvoices(),
-      fetchPayments(),
+      fetchInvoices(curCycle),
+      fetchPayments(curCycle),
       fetchCoursesList(),
       fetchSalaryRevenueData(),
     ]);
@@ -729,7 +742,13 @@ export default function FeesPage() {
 
   useEffect(() => {
     if (activeTab === 'accounts') {
-      fetchStudentAccounts();
+      fetchStudentAccounts(filterBillingCycle);
+      fetchDashboardData(filterBillingCycle);
+    } else if (activeTab === 'payments') {
+      fetchPayments(filterBillingCycle);
+      fetchDashboardData(filterBillingCycle);
+    } else if (activeTab === 'invoices') {
+      fetchInvoices(filterBillingCycle);
     } else if (activeTab === 'revenue_salary') {
       fetchSalaryRevenueData();
     }
@@ -739,7 +758,8 @@ export default function FeesPage() {
   const handleOpenStudentDetail = async (studentId: string) => {
     try {
       setLoadingStudentDetail(true);
-      const detail: any = await ApiClient.fetch(`/fees/students/${studentId}/account`);
+      const cycle = filterBillingCycle || getCurrentMonthBillingCycle();
+      const detail: any = await ApiClient.fetch(`/fees/students/${studentId}/account?billingCycle=${encodeURIComponent(cycle)}`);
       setSelectedStudentDetail(detail);
     } catch (err: any) {
       alert(`Could not load student account: ${err.message}`);
@@ -1022,7 +1042,10 @@ export default function FeesPage() {
     studentId: string,
     preselectedInvoiceId?: string,
     explicitStandardFilter?: string,
+    cycleOverride?: string,
   ) => {
+    const activeCycle = cycleOverride || filterBillingCycle || getCurrentMonthBillingCycle();
+    setCollectionMonth(activeCycle);
     setPaymentStudentId(studentId);
     setPaymentModalError(null);
     setSelectedSingleInvoiceId(preselectedInvoiceId || '');
@@ -1062,7 +1085,9 @@ export default function FeesPage() {
     }
 
     try {
-      const detail: any = await ApiClient.fetch(`/fees/students/${studentId}/account`);
+      const detail: any = await ApiClient.fetch(
+        `/fees/students/${studentId}/account?billingCycle=${encodeURIComponent(activeCycle)}`,
+      );
       const openInvs = (detail.courseFees || []).filter(
         (f: CourseFeeDetail) => f.status === 'UNPAID' || f.status === 'PARTIAL',
       );
@@ -2909,7 +2934,11 @@ export default function FeesPage() {
                   onChange={(e) => {
                     const cycle = e.target.value;
                     setFilterBillingCycle(cycle);
+                    setCollectionMonth(cycle);
                     fetchStudentAccounts(cycle);
+                    fetchDashboardData(cycle);
+                    fetchPayments(cycle);
+                    fetchInvoices(cycle);
                   }}
                   className={`px-3 py-1.5 bg-white border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FF8500] cursor-pointer ${
                     filterBillingCycle === getCurrentMonthBillingCycle()
@@ -2952,8 +2981,12 @@ export default function FeesPage() {
                       setFilterCourseId('');
                       setFilterSubjectId('');
                       setFilterBillingCycle(curMonth);
+                      setCollectionMonth(curMonth);
                       setFilterStatus('');
                       fetchStudentAccounts(curMonth);
+                      fetchDashboardData(curMonth);
+                      fetchPayments(curMonth);
+                      fetchInvoices(curMonth);
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-200 hover:bg-neutral-100 text-neutral-600 text-xs font-semibold transition cursor-pointer"
                     title="Reset all filters back to current month default"
@@ -3496,9 +3529,16 @@ export default function FeesPage() {
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold text-black">Payment Collections & Receipts</h3>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-bold text-black">Payment Collections & Receipts</h3>
+                  {filterBillingCycle && (
+                    <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[#FFF4E5] text-[#CC6B00] border border-[#FFE0B2]">
+                      {filterBillingCycle}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-neutral-500">
-                  Transaction-safe payments, multi-course split allocations, and official receipts
+                  Receipt details for {filterBillingCycle || 'selected cycle'} • Total Collected: ₹{paymentsList.reduce((sum, p) => sum + (p.status === 'COMPLETED' ? p.amount : 0), 0).toLocaleString()} ({paymentsList.length} receipts)
                 </p>
               </div>
               <Button
@@ -3545,7 +3585,7 @@ export default function FeesPage() {
                     {paymentsList.length === 0 ? (
                       <tr>
                         <td colSpan={10} className="py-8 text-center text-neutral-400">
-                          No payments recorded yet.
+                          No receipts recorded for {filterBillingCycle || 'this cycle'}. All receipt details are 0 for this month.
                         </td>
                       </tr>
                     ) : (

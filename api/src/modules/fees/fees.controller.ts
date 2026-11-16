@@ -50,8 +50,8 @@ export class FeesController {
     UserRoleType.ACCOUNTANT,
     UserRoleType.TEACHER,
   )
-  async getDashboardSummary() {
-    return this.feesService.getFinanceDashboardSummary();
+  async getDashboardSummary(@Query('billingCycle') billingCycle?: string) {
+    return this.feesService.getFinanceDashboardSummary(billingCycle);
   }
 
   // ----------------------------------------------------
@@ -172,8 +172,11 @@ export class FeesController {
     UserRoleType.TEACHER,
     UserRoleType.STAFF,
   )
-  async getStudentFeeAccount(@Param('studentId') studentId: string) {
-    return this.feesService.getStudentFeeAccount(studentId);
+  async getStudentFeeAccount(
+    @Param('studentId') studentId: string,
+    @Query('billingCycle') billingCycle?: string,
+  ) {
+    return this.feesService.getStudentFeeAccount(studentId, billingCycle);
   }
 
   // ----------------------------------------------------
@@ -239,7 +242,7 @@ export class FeesController {
   @Get('invoices')
   @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT, UserRoleType.TEACHER)
   async getInvoices(
-    @Query() query: { studentId?: string; status?: InvoiceStatus; classId?: string },
+    @Query() query: { studentId?: string; status?: InvoiceStatus; classId?: string; billingCycle?: string },
   ) {
     return this.feesService.getInvoices(query);
   }
@@ -274,7 +277,9 @@ export class FeesController {
 
   @Get('payments')
   @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
-  async getPayments(@Query() query: { studentId?: string; status?: PaymentStatus }) {
+  async getPayments(
+    @Query() query: { studentId?: string; status?: PaymentStatus; billingCycle?: string },
+  ) {
     return this.feesService.getPayments(query);
   }
 
