@@ -5,6 +5,7 @@ import {
   calculateStaffSettlement,
   calculateMonthlySalaryProration,
   parseStaffSettlementRule,
+  resolveStudentFeeForTier,
   StudentTier,
 } from '../staff/staff-settlement.helper';
 
@@ -85,89 +86,40 @@ export class FinanceAnalyticsService {
     tier?: string | null,
     subjectId?: string | null,
   ): number {
-    if (!classId || !Array.isArray(feeConfigs) || feeConfigs.length === 0) {
-      return 5000;
+    return resolveStudentFeeForTier(feeConfigs, classId, tier, subjectId);
+  }
+
+  private usesPaidAmountPercentageBasis(
+    compensationRule: unknown,
+    tier?: string | null,
+    fallbackShare: number = 70,
+  ): boolean {
+    const parsed = parseStaffSettlementRule(compensationRule, fallbackShare);
+    const cfg = parsed.config;
+    if (!cfg || cfg.percentageBasis !== 'PAID_AMOUNT') return false;
+    if (parsed.mode === 'REVENUE_SHARE_PERCENTAGE') return true;
+    if (parsed.mode !== 'STUDENT_TIER_BASED') return false;
+    const normalized =
+      tier === 'TWO_SUBJECTS' ? 'TWO_SUBJECTS' : tier === 'SINGLE' || tier === 'SINGLE_SUBJECT' ? 'SINGLE' : 'ALL';
+    if (normalized === 'ALL') return cfg.allSubjects?.type === 'PERCENTAGE';
+    if (normalized === 'TWO_SUBJECTS') return cfg.twoSubjects?.type === 'PERCENTAGE';
+    return cfg.singleSubject?.type === 'PERCENTAGE';
+  }
+
+  private resolveLedgerStudentFee(ledger: any, feeConfigs: any[]): number {
+    if (ledger?.invoice && ledger.invoice.status !== 'CANCELLED') {
+      const net = Math.max(
+        0,
+        Number(ledger.invoice.totalAmount || 0) - Number(ledger.invoice.discountAmount || 0),
+      );
+      if (net > 0) return net;
     }
-
-    const classConfigs = feeConfigs.filter((c) => c.classId === classId && c.isActive !== false);
-    if (classConfigs.length === 0) {
-      return 5000;
-    }
-
-    const normalizedTier =
-      tier === 'TWO_SUBJECTS'
-        ? 'TWO_SUBJECTS'
-        : tier === 'SINGLE' || tier === 'SINGLE_SUBJECT' || tier === 'CUSTOM'
-        ? 'SINGLE'
-        : 'ALL';
-
-    // Check legacy/direct multi-tier fields on config first ONLY when > 0 (e.g. unit test mocks)
-    const directTierCfg = classConfigs.find(
-      (c) =>
-        Number(c.allSubjectsFee || 0) > 0 ||
-        Number(c.twoSubjectsFee || 0) > 0 ||
-        Number(c.singleSubjectFee || 0) > 0,
+    return this.resolveStudentFeeForTier(
+      feeConfigs,
+      ledger?.assignment?.classId,
+      ledger?.tier,
+      ledger?.assignment?.subjectId,
     );
-    if (directTierCfg) {
-      if (normalizedTier === 'ALL' && Number(directTierCfg.allSubjectsFee || 0) > 0) {
-        return Number(directTierCfg.allSubjectsFee);
-      }
-      if (normalizedTier === 'TWO_SUBJECTS' && Number(directTierCfg.twoSubjectsFee || 0) > 0) {
-        return Number(directTierCfg.twoSubjectsFee);
-      }
-      if (normalizedTier === 'SINGLE' && Number(directTierCfg.singleSubjectFee || 0) > 0) {
-        return Number(directTierCfg.singleSubjectFee);
-      }
-    }
-
-    // Detect tier per CourseFeeConfig row
-    const getConfigTier = (c: any): 'ALL' | 'TWO_SUBJECTS' | 'SINGLE' => {
-      const discounts = Array.isArray(c.allowedDiscounts) ? c.allowedDiscounts : [];
-      const tierDisc = discounts.find((d: any) => d && (d.tier || d.type));
-      if (tierDisc?.tier === 'TWO_SUBJECTS' || tierDisc?.type === 'TWO_SUBJECTS_BUNDLE') {
-        return 'TWO_SUBJECTS';
-      }
-      if (
-        tierDisc?.tier === 'SINGLE_SUBJECT' ||
-        tierDisc?.tier === 'SINGLE' ||
-        tierDisc?.type === 'SINGLE_SUBJECT'
-      ) {
-        return 'SINGLE';
-      }
-      if (tierDisc?.tier === 'ALL' || tierDisc?.type === 'ALL_SUBJECTS_BUNDLE') {
-        return 'ALL';
-      }
-      if (c.subjectId) {
-        return 'SINGLE';
-      }
-      const lowerName = (c.name || '').toLowerCase();
-      if (lowerName.includes('2 subject') || lowerName.includes('2 course')) {
-        return 'TWO_SUBJECTS';
-      }
-      if (lowerName.includes('1 subject') || lowerName.includes('1 course')) {
-        return 'SINGLE';
-      }
-      return 'ALL';
-    };
-
-    const getNetConfigAmount = (c: any): number => {
-      if (!c) return 5000;
-      const discounts = Array.isArray(c.allowedDiscounts) ? c.allowedDiscounts : [];
-      const disc = discounts.find((d: any) => d && Number(d.amount) > 0);
-      return Math.max(0, Number(c.amount || 0) - (disc ? Number(disc.amount) || 0 : 0));
-    };
-
-    if (normalizedTier === 'SINGLE' && subjectId) {
-      const exactSubCfg = classConfigs.find((c) => c.subjectId === subjectId);
-      if (exactSubCfg) return getNetConfigAmount(exactSubCfg);
-    }
-
-    const matchingTierCfg = classConfigs.find((c) => getConfigTier(c) === normalizedTier);
-    if (matchingTierCfg) {
-      return getNetConfigAmount(matchingTierCfg);
-    }
-
-    return getNetConfigAmount(classConfigs[0]);
   }
 
   /**
@@ -311,6 +263,33 @@ export class FinanceAnalyticsService {
           })
         : [];
 
+      const invoices: any[] = (this.prisma as any).feeInvoice?.findMany
+        ? await (this.prisma as any).feeInvoice.findMany({
+            where: {
+              studentId: { in: allStudentIds },
+              status: { not: 'CANCELLED' },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : [];
+
+      const cycleLabelLower = this.formatCycleLabel(targetMonth).toLowerCase();
+      const invoiceByStudentClass = new Map<string, { id: string; netAmount: number; isCycleMatch: boolean }>();
+      for (const inv of invoices) {
+        if (!inv.classId) continue;
+        const key = `${inv.studentId}::${inv.classId}`;
+        const bp = String(inv.billingPeriod || '').toLowerCase();
+        const isCycleMatch =
+          bp.includes(cycleLabelLower) ||
+          bp.includes(targetMonth.toLowerCase()) ||
+          (inv.dueDate ? new Date(inv.dueDate).toISOString().slice(0, 7) === targetMonth : false);
+        const netAmount = Math.max(0, Number(inv.totalAmount || 0) - Number(inv.discountAmount || 0));
+        const existing = invoiceByStudentClass.get(key);
+        if (!existing || (!existing.isCycleMatch && isCycleMatch)) {
+          invoiceByStudentClass.set(key, { id: inv.id, netAmount, isCycleMatch });
+        }
+      }
+
       // Map of studentId::classId -> { paidAmount, latestInvoiceId, latestPaidAt } for targetMonth
       const monthlyPaymentByStudentClass = new Map<
         string,
@@ -379,32 +358,46 @@ export class FinanceAnalyticsService {
             continue;
           }
 
-          const studentFee = this.resolveStudentFeeForTier(
+          const payKey = `${group.studentId}::${assign.classId}`;
+          const monthlyPayInfo = monthlyPaymentByStudentClass.get(payKey);
+          const paidInCycle = monthlyPayInfo ? monthlyPayInfo.paidAmount : 0;
+          const invoiceInfo = invoiceByStudentClass.get(payKey);
+          const invoiceId = monthlyPayInfo?.latestInvoiceId || invoiceInfo?.id || null;
+          const occurredAt =
+            monthlyPayInfo?.latestPaidAt || group.earliestStartDate || new Date();
+
+          const catalogFee = this.resolveStudentFeeForTier(
             feeConfigs,
             assign.classId,
             group.studentTier,
             assign.subjectId,
           );
+          const billedStudentFee =
+            invoiceInfo && invoiceInfo.netAmount > 0
+              ? invoiceInfo.netAmount
+              : paidInCycle > 0
+              ? paidInCycle
+              : catalogFee;
+
+          const usePaidBasis = this.usesPaidAmountPercentageBasis(
+            assign.compensationRule,
+            group.studentTier,
+            assign.staffSharePercentage ?? 70,
+          );
+          const feeBaseForCalc = usePaidBasis ? paidInCycle : billedStudentFee;
 
           let calc;
           try {
             calc = calculateStaffSettlement({
               compensationRule: assign.compensationRule,
               studentTier: group.studentTier,
-              collectedAmount: new Decimal(studentFee),
+              collectedAmount: new Decimal(feeBaseForCalc),
               defaultStaffRate: assign.staffSharePercentage ?? 70,
-              studentFee: new Decimal(studentFee),
+              studentFee: new Decimal(billedStudentFee),
             });
           } catch {
             continue;
           }
-
-          const payKey = `${group.studentId}::${assign.classId}`;
-          const monthlyPayInfo = monthlyPaymentByStudentClass.get(payKey);
-          const paidInCycle = monthlyPayInfo ? monthlyPayInfo.paidAmount : 0;
-          const invoiceId = monthlyPayInfo?.latestInvoiceId || null;
-          const occurredAt =
-            monthlyPayInfo?.latestPaidAt || group.earliestStartDate || new Date();
 
           const existingLedgers = await this.prisma.staffAccrualLedger.findMany({
             where: {
@@ -499,6 +492,7 @@ export class FinanceAnalyticsService {
           },
         },
         student: true,
+        invoice: true,
       },
       orderBy: { occurredAt: 'asc' },
     });
@@ -705,16 +699,22 @@ export class FinanceAnalyticsService {
       > = {};
 
       for (const l of accruals) {
-        const classId = l.assignment?.classId;
-        const subjectId = (l.assignment as any)?.subjectId;
-        const studentFee = this.resolveStudentFeeForTier(feeConfigs, classId, l.tier, subjectId);
+        const studentFee = this.resolveLedgerStudentFee(l, feeConfigs);
         totalTuitionPool += studentFee;
 
         const paid = Number(l.studentFeePaid || 0);
         const staffAmt = Number(l.amount || 0);
 
+        const isPaidPctBasis = this.usesPaidAmountPercentageBasis(
+          l.assignment?.compensationRule,
+          l.tier,
+          (l.assignment as any)?.staffSharePercentage ?? 70,
+        );
+
         let itemRealized = 0;
-        if (studentFee > 0) {
+        if (isPaidPctBasis) {
+          itemRealized = staffAmt;
+        } else if (studentFee > 0) {
           const ratio = Math.min(1, Math.max(0, paid / studentFee));
           itemRealized = Math.round(staffAmt * ratio);
         } else {
@@ -962,23 +962,23 @@ export class FinanceAnalyticsService {
         const studentCode = (l.student as any)?.studentCode || '';
         const classId = l.assignment?.classId;
         const courseName = l.assignment?.class?.name || '';
-        const subjectId = (l.assignment as any)?.subjectId;
 
-        const studentFee = this.resolveStudentFeeForTier(
-          feeConfigs,
-          classId,
-          l.tier,
-          subjectId,
-        );
+        const studentFee = this.resolveLedgerStudentFee(l, feeConfigs);
 
         const staffAmount = Number(l.amount);
         totalEntitlement += staffAmount;
 
         const paid = Number(l.studentFeePaid || 0);
-        const staffRealized =
-          studentFee > 0
-            ? Math.min(staffAmount, Math.round(staffAmount * (paid / studentFee)))
-            : Math.min(staffAmount, paid);
+        const isPaidPctBasis = this.usesPaidAmountPercentageBasis(
+          l.assignment?.compensationRule,
+          l.tier,
+          (l.assignment as any)?.staffSharePercentage ?? 70,
+        );
+        const staffRealized = isPaidPctBasis
+          ? staffAmount
+          : studentFee > 0
+          ? Math.min(staffAmount, Math.round(staffAmount * (paid / studentFee)))
+          : Math.min(staffAmount, paid);
         const staffPending = Math.max(0, staffAmount - staffRealized);
         realizedAmount += staffRealized;
 

@@ -13,6 +13,7 @@ import { SalaryService } from './salary.service';
 import {
   UpdateSalaryConfigDto,
   CreatePayoutDto,
+  DirectSettleStaffDto,
   ProcessPayoutDto,
   ResolveExceptionDto,
   SalaryLedgerQueryDto,
@@ -88,14 +89,7 @@ export class SalaryController {
   @Post('settle-staff')
   @Roles(UserRoleType.SUPER_ADMIN)
   async settleStaffDirect(
-    @Body()
-    dto: {
-      staffId: string;
-      paymentMethod?: string;
-      reference?: string;
-      notes?: string;
-      ledgerIds?: string[];
-    },
+    @Body() dto: DirectSettleStaffDto,
     @CurrentUser('id') actorId: string,
   ) {
     return this.salaryService.directSettleStaff(dto, actorId);

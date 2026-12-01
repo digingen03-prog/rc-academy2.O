@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Header } from '@/components/layout/header';
 import { ResponsivePageContainer } from '@/components/layout/responsive-container';
 import {
@@ -74,11 +74,14 @@ import {
 } from '@/components/fees/professional-invoice';
 import {
   SettlementRuleMode,
+  TierCalculationType,
   SettlementFormState,
   defaultSettlementState,
   buildSettlementPayload,
   parseSettlementToForm,
   getSettlementBadgeDisplay,
+  formatTierRate,
+  computeTierPayoutAmount,
 } from '@/lib/utils/staff-settlement';
 import { StaffSettlementDrawer } from '@/components/finance-analytics/StaffSettlementDrawer';
 import { useAuthUser } from '@/lib/auth/use-role';
@@ -432,6 +435,134 @@ export default function FeesPage() {
     });
   }, [facultyAssignments, facultySearchQuery, facultyFilterCourseId, facultyFilterStatus]);
 
+  // Helper to resolve exact configured Fee Rules amounts for a Standard (no synthetic per-subject auto-math)
+  const resolveConfiguredFeesForStandard = useCallback(
+    (targetClassId?: string, targetSubjectId?: string) => {
+      if (!targetClassId) return { allFee: 0, twoFee: 0, singleFee: 0 };
+      const matchingConfigs = courseConfigs.filter(
+        (cfg) => cfg.class?.id === targetClassId && cfg.isActive !== false
+      );
+      const getConfigTier = (c: CourseFeeConfigItem) => {
+        if (c.tier) return c.tier;
+        const d = Array.isArray(c.allowedDiscounts)
+          ? (c.allowedDiscounts as any[]).find((x) => x && (x.tier || x.type))
+          : null;
+        if (d?.tier) return d.tier;
+        if (d?.type === 'TWO_SUBJECTS_BUNDLE') return 'TWO_SUBJECTS';
+        if (d?.type === 'SINGLE_SUBJECT') return 'SINGLE_SUBJECT';
+        if (c.subject) return 'SINGLE_SUBJECT';
+        if (c.name?.toLowerCase().includes('2 subject') || c.name?.toLowerCase().includes('2 course')) return 'TWO_SUBJECTS';
+        if (c.name?.toLowerCase().includes('1 subject') || c.name?.toLowerCase().includes('1 course')) return 'SINGLE_SUBJECT';
+        return 'ALL';
+      };
+      const getNetConfigAmount = (c?: CourseFeeConfigItem) => {
+        if (!c) return 0;
+        const disc = Array.isArray(c.allowedDiscounts)
+          ? (c.allowedDiscounts as any[]).find((x) => x && Number(x.amount) > 0)
+          : null;
+        return Math.max(0, Number(c.amount) - (disc ? Number(disc.amount) || 0 : 0));
+      };
+
+      const allCfg =
+        matchingConfigs.find((c) => getConfigTier(c) === 'ALL' && !c.batch) ||
+        matchingConfigs.find((c) => getConfigTier(c) === 'ALL') ||
+        matchingConfigs[0];
+      const allFee = getNetConfigAmount(allCfg);
+
+      const twoCfg = matchingConfigs.find((c) => getConfigTier(c) === 'TWO_SUBJECTS');
+      const twoFee = twoCfg ? getNetConfigAmount(twoCfg) : 0;
+
+      const singleCfg =
+        (targetSubjectId
+          ? matchingConfigs.find((c) => c.subject?.id === targetSubjectId)
+          : undefined) ||
+        matchingConfigs.find((c) => getConfigTier(c) === 'SINGLE_SUBJECT');
+      const singleFee = singleCfg ? getNetConfigAmount(singleCfg) : 0;
+
+      return { allFee, twoFee, singleFee };
+    },
+    [courseConfigs],
+  );
+
+  const computeStudentRulePayout = useCallback(
+    (
+      st: StudentAccountSummary,
+      as: any,
+      parsed: SettlementFormState,
+      catalogFees: { allFee: number; twoFee: number; singleFee: number },
+    ) => {
+      const courseEntries = (st.enrolledCourses || []).filter((ec) => ec.courseId === as.classId);
+      const distinctSubjects = new Set(courseEntries.map((e) => e.subjectName).filter(Boolean));
+      const distinctCoursesCount = new Set((st.enrolledCourses || []).map((e) => e.courseId).filter(Boolean)).size;
+      const billedFallback = Number(st.consolidatedBilled || 0);
+      const paidFallback = Number(st.consolidatedPaid || 0);
+
+      let tierKey: 'ALL' | 'TWO_SUBJECTS' | 'SINGLE' = 'SINGLE';
+      let tierLabel = 'Single Subject';
+      let catalogFee = catalogFees.singleFee;
+      let tierType: TierCalculationType = parsed.singleSubjectType;
+      let tierValue = Number(parsed.singleSubjectValue) || 0;
+
+      if (distinctSubjects.size >= 3 || courseEntries.some((e) => !e.subjectName)) {
+        tierKey = 'ALL';
+        tierLabel = 'All Subjects Bundle';
+        catalogFee = catalogFees.allFee;
+        tierType = parsed.allSubjectsType;
+        tierValue = Number(parsed.allSubjectsValue) || 0;
+      } else if (distinctSubjects.size === 2) {
+        tierKey = 'TWO_SUBJECTS';
+        tierLabel = 'Two Subjects Combo';
+        catalogFee = catalogFees.twoFee;
+        tierType = parsed.twoSubjectsType;
+        tierValue = Number(parsed.twoSubjectsValue) || 0;
+      }
+
+      const effectiveBilledFee =
+        billedFallback > 0 && (distinctCoursesCount <= 1 || billedFallback < catalogFee || catalogFee <= 0)
+          ? billedFallback
+          : catalogFee > 0
+          ? catalogFee
+          : billedFallback;
+
+      const isPaidPctBasis = parsed.percentageBasis === 'PAID_AMOUNT';
+      let stStaffShare = Number(parsed.perStudentAmount) || 0;
+      let appliedRateTag = '';
+      let isPctTier = false;
+
+      if (parsed.mode === 'STUDENT_TIER_BASED') {
+        isPctTier = tierType === 'PERCENTAGE';
+        const feeBase = isPctTier && isPaidPctBasis ? paidFallback : effectiveBilledFee;
+        stStaffShare = computeTierPayoutAmount(tierType, tierValue, feeBase);
+        if (isPctTier) appliedRateTag = `${tierValue}%`;
+      } else if (parsed.mode === 'REVENUE_SHARE_PERCENTAGE') {
+        isPctTier = true;
+        const pct = Number(parsed.staffSharePercentage) || 0;
+        const feeBase = isPaidPctBasis ? paidFallback : effectiveBilledFee;
+        stStaffShare = computeTierPayoutAmount('PERCENTAGE', pct, feeBase);
+        appliedRateTag = `${pct}%`;
+      }
+
+      let realizedSt = 0;
+      if (isPctTier && isPaidPctBasis) {
+        realizedSt = stStaffShare;
+      } else if (st.overallStatus === 'PAID') {
+        realizedSt = stStaffShare;
+      } else if (st.overallStatus === 'PARTIAL' && st.consolidatedBilled > 0 && st.consolidatedPaid > 0) {
+        realizedSt = Math.round(stStaffShare * Math.min(1, st.consolidatedPaid / st.consolidatedBilled));
+      }
+
+      return {
+        tierKey,
+        tierLabel,
+        stStaffShare,
+        realizedSt,
+        appliedRateTag,
+        effectiveBilledFee,
+      };
+    },
+    [],
+  );
+
   // Executive KPI summary for Faculty & Staff Pay tab
   const facultySummaryKpis = useMemo(() => {
     const uniqueFaculty = new Set<string>();
@@ -449,7 +580,14 @@ export default function FeesPage() {
         as.compensationRule,
         as.staffSharePercentage ?? 70,
       );
-      const amountPerStudent = Number(parsed.perStudentAmount) || 0;
+      const { allFee, twoFee, singleFee } = resolveConfiguredFeesForStandard(
+        as.classId,
+        as.subjectId,
+      );
+      const amountPerStudent =
+        parsed.mode === 'REVENUE_SHARE_PERCENTAGE'
+          ? computeTierPayoutAmount('PERCENTAGE', parsed.staffSharePercentage, allFee)
+          : Number(parsed.perStudentAmount) || 0;
 
       const matchingSettlement = staffSettlementsData.find(
         (s: any) => s.staffId === sId,
@@ -487,35 +625,24 @@ export default function FeesPage() {
       let liveAllCount = 0;
       let liveTwoCount = 0;
       let liveSingleCount = 0;
+      let liveTierEntitlementSum = 0;
       let liveRealizedAmount = 0;
 
       if (filteredEligibleStudents.length > 0) {
+        const catalogFees = { allFee, twoFee, singleFee };
         filteredEligibleStudents.forEach((st) => {
-          const courseEntries = st.enrolledCourses.filter((ec) => ec.courseId === as.classId);
-          const distinctSubjects = new Set(courseEntries.map((e) => e.subjectName).filter(Boolean));
-          let stStaffShare = amountPerStudent;
-          if (distinctSubjects.size >= 3 || courseEntries.some((e) => !e.subjectName)) {
-            liveAllCount++;
-            if (parsed.mode === 'STUDENT_TIER_BASED') {
-              stStaffShare = Number(parsed.allSubjectsValue) || 0;
-            }
-          } else if (distinctSubjects.size === 2) {
-            liveTwoCount++;
-            if (parsed.mode === 'STUDENT_TIER_BASED') {
-              stStaffShare = Number(parsed.twoSubjectsValue) || 0;
-            }
-          } else {
-            liveSingleCount++;
-            if (parsed.mode === 'STUDENT_TIER_BASED') {
-              stStaffShare = Number(parsed.singleSubjectValue) || 0;
-            }
-          }
+          const { tierKey, stStaffShare, realizedSt } = computeStudentRulePayout(
+            st,
+            as,
+            parsed,
+            catalogFees,
+          );
+          if (tierKey === 'ALL') liveAllCount++;
+          else if (tierKey === 'TWO_SUBJECTS') liveTwoCount++;
+          else liveSingleCount++;
 
-          if (st.overallStatus === 'PAID') {
-            liveRealizedAmount += stStaffShare;
-          } else if (st.overallStatus === 'PARTIAL' && st.consolidatedBilled > 0 && st.consolidatedPaid > 0) {
-            liveRealizedAmount += Math.round(stStaffShare * Math.min(1, st.consolidatedPaid / st.consolidatedBilled));
-          }
+          liveTierEntitlementSum += stStaffShare;
+          liveRealizedAmount += realizedSt;
         });
       }
 
@@ -530,10 +657,10 @@ export default function FeesPage() {
           : liveEligibleCount;
 
       const computedTierEntitlement =
-        parsed.mode === 'STUDENT_TIER_BASED'
-          ? liveAllCount * (Number(parsed.allSubjectsValue) || 0) +
-            liveTwoCount * (Number(parsed.twoSubjectsValue) || 0) +
-            liveSingleCount * (Number(parsed.singleSubjectValue) || 0)
+        filteredEligibleStudents.length > 0
+          ? liveTierEntitlementSum
+          : parsed.mode === 'STUDENT_TIER_BASED'
+          ? eligibleStudents * computeTierPayoutAmount(parsed.allSubjectsType, parsed.allSubjectsValue, allFee)
           : eligibleStudents * amountPerStudent;
 
       const totalEntitlement =
@@ -562,7 +689,7 @@ export default function FeesPage() {
       pendingRealization: Math.max(0, totalEntitlementSum - realizedSum),
       eligibleStudents: eligibleStudentsSum,
     };
-  }, [filteredFacultyAssignments, staffSettlementsData, courseBreakdown, studentAccounts]);
+  }, [filteredFacultyAssignments, staffSettlementsData, courseBreakdown, studentAccounts, resolveConfiguredFeesForStandard, computeStudentRulePayout]);
 
   const handleToggleExpandAssignment = async (as: any) => {
     const targetId = as.id || `${as.staffId}-${as.classId}`;
@@ -1966,52 +2093,6 @@ export default function FeesPage() {
   // Staff Pay Rule Management Handlers (Fees <-> Staff)
   // ----------------------------------------------------
 
-  // Helper to resolve exact configured Fee Rules amounts for a Standard (no synthetic per-subject auto-math)
-  const resolveConfiguredFeesForStandard = (targetClassId?: string, targetSubjectId?: string) => {
-    if (!targetClassId) return { allFee: 0, twoFee: 0, singleFee: 0 };
-    const matchingConfigs = courseConfigs.filter(
-      (cfg) => cfg.class?.id === targetClassId && cfg.isActive !== false
-    );
-    const getConfigTier = (c: CourseFeeConfigItem) => {
-      if (c.tier) return c.tier;
-      const d = Array.isArray(c.allowedDiscounts)
-        ? (c.allowedDiscounts as any[]).find((x) => x && (x.tier || x.type))
-        : null;
-      if (d?.tier) return d.tier;
-      if (d?.type === 'TWO_SUBJECTS_BUNDLE') return 'TWO_SUBJECTS';
-      if (d?.type === 'SINGLE_SUBJECT') return 'SINGLE_SUBJECT';
-      if (c.subject) return 'SINGLE_SUBJECT';
-      if (c.name?.toLowerCase().includes('2 subject') || c.name?.toLowerCase().includes('2 course')) return 'TWO_SUBJECTS';
-      if (c.name?.toLowerCase().includes('1 subject') || c.name?.toLowerCase().includes('1 course')) return 'SINGLE_SUBJECT';
-      return 'ALL';
-    };
-    const getNetConfigAmount = (c?: CourseFeeConfigItem) => {
-      if (!c) return 0;
-      const disc = Array.isArray(c.allowedDiscounts)
-        ? (c.allowedDiscounts as any[]).find((x) => x && Number(x.amount) > 0)
-        : null;
-      return Math.max(0, Number(c.amount) - (disc ? Number(disc.amount) || 0 : 0));
-    };
-
-    const allCfg =
-      matchingConfigs.find((c) => getConfigTier(c) === 'ALL' && !c.batch) ||
-      matchingConfigs.find((c) => getConfigTier(c) === 'ALL') ||
-      matchingConfigs[0];
-    const allFee = getNetConfigAmount(allCfg);
-
-    const twoCfg = matchingConfigs.find((c) => getConfigTier(c) === 'TWO_SUBJECTS');
-    const twoFee = twoCfg ? getNetConfigAmount(twoCfg) : 0;
-
-    const singleCfg =
-      (targetSubjectId
-        ? matchingConfigs.find((c) => c.subject?.id === targetSubjectId)
-        : undefined) ||
-      matchingConfigs.find((c) => getConfigTier(c) === 'SINGLE_SUBJECT');
-    const singleFee = singleCfg ? getNetConfigAmount(singleCfg) : 0;
-
-    return { allFee, twoFee, singleFee };
-  };
-
   const handleOpenCreateStaffPayRule = (defaultClassId?: string, defaultSubjectId?: string) => {
     setEditingStaffAssignmentId(null);
     const chosenClassId = defaultClassId || availableCourses[0]?.id || '';
@@ -2050,6 +2131,7 @@ export default function FeesPage() {
       assignment.compensationRule,
       assignment.staffSharePercentage ?? 70,
     );
+    parsedSettlement.mode = 'STUDENT_TIER_BASED';
     parsedSettlement.includeTwoSubjects = true;
     setStaffPayRuleForm({
       userId: assignment.userId || assignment.staffId,
@@ -3904,9 +3986,18 @@ export default function FeesPage() {
                               subjectId: nextSubjectId,
                               settlement: {
                                 ...prev.settlement,
-                                allSubjectsValue: baseFee > 0 ? Math.round((baseFee * 0.2) / 50) * 50 : prev.settlement.allSubjectsValue,
-                                twoSubjectsValue: twoFee > 0 ? Math.round((twoFee * 0.2) / 50) * 50 : prev.settlement.twoSubjectsValue,
-                                singleSubjectValue: singleFee > 0 ? Math.round((singleFee * 0.25) / 50) * 50 : prev.settlement.singleSubjectValue,
+                                allSubjectsValue:
+                                  prev.settlement.allSubjectsType === 'FIXED_AMOUNT' && baseFee > 0
+                                    ? Math.round(baseFee * 0.2)
+                                    : prev.settlement.allSubjectsValue,
+                                twoSubjectsValue:
+                                  prev.settlement.twoSubjectsType === 'FIXED_AMOUNT' && twoFee > 0
+                                    ? Math.round(twoFee * 0.2)
+                                    : prev.settlement.twoSubjectsValue,
+                                singleSubjectValue:
+                                  prev.settlement.singleSubjectType === 'FIXED_AMOUNT' && singleFee > 0
+                                    ? Math.round(singleFee * 0.25)
+                                    : prev.settlement.singleSubjectValue,
                               },
                             }));
                           }}
@@ -3943,9 +4034,18 @@ export default function FeesPage() {
                               subjectId: '',
                               settlement: {
                                 ...prev.settlement,
-                                allSubjectsValue: baseFee > 0 ? Math.round((baseFee * 0.2) / 50) * 50 : 0,
-                                twoSubjectsValue: twoFee > 0 ? Math.round((twoFee * 0.2) / 50) * 50 : 0,
-                                singleSubjectValue: singleFee > 0 ? Math.round((singleFee * 0.25) / 50) * 50 : 0,
+                                allSubjectsValue:
+                                  prev.settlement.allSubjectsType === 'FIXED_AMOUNT'
+                                    ? (baseFee > 0 ? Math.round(baseFee * 0.2) : 0)
+                                    : prev.settlement.allSubjectsValue,
+                                twoSubjectsValue:
+                                  prev.settlement.twoSubjectsType === 'FIXED_AMOUNT'
+                                    ? (twoFee > 0 ? Math.round(twoFee * 0.2) : 0)
+                                    : prev.settlement.twoSubjectsValue,
+                                singleSubjectValue:
+                                  prev.settlement.singleSubjectType === 'FIXED_AMOUNT'
+                                    ? (singleFee > 0 ? Math.round(singleFee * 0.25) : 0)
+                                    : prev.settlement.singleSubjectValue,
                               },
                             }));
                           }}
@@ -4008,8 +4108,8 @@ export default function FeesPage() {
                                       settlement: {
                                         ...prev.settlement,
                                         singleSubjectValue:
-                                          subFee > 0
-                                            ? Math.round((subFee * 0.25) / 50) * 50
+                                          prev.settlement.singleSubjectType === 'FIXED_AMOUNT' && subFee > 0
+                                            ? Math.round(subFee * 0.25)
                                             : prev.settlement.singleSubjectValue,
                                       },
                                     };
@@ -4031,135 +4131,342 @@ export default function FeesPage() {
                     </div>
                   </div>
 
-                  {/* Step 2: Student-Tiered Fixed Rupee Allocation Rates */}
-                  <div className="p-3.5 bg-neutral-50/80 rounded-xl border border-neutral-200 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-[#FF8500]" />
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-700">
-                          2. Fixed Rupee Payout Rates (Per Enrolled Student)
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-neutral-500 font-mono">
-                        Tiered Fixed Rupee Model
-                      </span>
-                    </div>
+                  {/* Step 2: Student-Tiered Payout Rates (Fixed ₹ or Percentage %) */}
+                  {(() => {
+                    const {
+                      allFee: previewAllFee,
+                      twoFee: previewTwoFee,
+                      singleFee: previewSingleFee,
+                    } = resolveConfiguredFeesForStandard(
+                      staffPayRuleForm.classId,
+                      staffPayRuleForm.subjectId,
+                    );
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {/* Tier 1: All Subjects */}
-                      <div className="p-3 bg-white rounded-lg border border-neutral-200 space-y-1">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-bold text-neutral-900">
-                            Tier 1: All Subjects
-                          </label>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
-                            Full Bundle
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-neutral-400">
-                          Payout when student takes all subjects in standard
-                        </p>
-                        <div className="relative mt-1">
-                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-400">
-                            ₹
-                          </span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="10"
-                            value={staffPayRuleForm.settlement.allSubjectsValue || ''}
-                            onChange={(e) =>
-                              setStaffPayRuleForm((prev) => ({
-                                ...prev,
-                                settlement: {
-                                  ...prev.settlement,
-                                  allSubjectsValue: Number(e.target.value) || 0,
-                                },
-                              }))
-                            }
-                            placeholder="e.g. 1000"
-                            className="w-full pl-6 pr-3 py-1.5 text-xs font-mono font-bold bg-neutral-50 border border-neutral-300 rounded-lg text-black focus:outline-none focus:border-[#FF8500]"
-                            required
-                          />
-                        </div>
-                      </div>
+                    const tierRows: Array<{
+                      key: 'allSubjects' | 'twoSubjects' | 'singleSubject';
+                      label: string;
+                      badge: string;
+                      badgeClass: string;
+                      description: string;
+                      typeField: 'allSubjectsType' | 'twoSubjectsType' | 'singleSubjectType';
+                      valueField: 'allSubjectsValue' | 'twoSubjectsValue' | 'singleSubjectValue';
+                      feeAmount: number;
+                      placeholderFixed: string;
+                      placeholderPct: string;
+                      defaultPct: number;
+                      required?: boolean;
+                    }> = [
+                      {
+                        key: 'allSubjects',
+                        label: 'Tier 1: All Subjects',
+                        badge: 'Full Bundle',
+                        badgeClass: 'bg-emerald-50 text-emerald-700',
+                        description: 'Payout when student takes all subjects in standard',
+                        typeField: 'allSubjectsType',
+                        valueField: 'allSubjectsValue',
+                        feeAmount: previewAllFee,
+                        placeholderFixed: 'e.g. 112',
+                        placeholderPct: 'e.g. 25',
+                        defaultPct: 25,
+                        required: true,
+                      },
+                      {
+                        key: 'twoSubjects',
+                        label: 'Tier 2: Two Subjects',
+                        badge: '2-Sub Combo',
+                        badgeClass: 'bg-blue-50 text-blue-700',
+                        description: 'Payout when student enrolls in exactly 2 subjects',
+                        typeField: 'twoSubjectsType',
+                        valueField: 'twoSubjectsValue',
+                        feeAmount: previewTwoFee,
+                        placeholderFixed: 'e.g. 255',
+                        placeholderPct: 'e.g. 35',
+                        defaultPct: 35,
+                      },
+                      {
+                        key: 'singleSubject',
+                        label: 'Tier 3: Single Subject',
+                        badge: 'Individual Sub',
+                        badgeClass: 'bg-purple-50 text-purple-700',
+                        description: 'Payout when student enrolls in 1 individual subject',
+                        typeField: 'singleSubjectType',
+                        valueField: 'singleSubjectValue',
+                        feeAmount: previewSingleFee,
+                        placeholderFixed: 'e.g. 66',
+                        placeholderPct: 'e.g. 70',
+                        defaultPct: 70,
+                        required: true,
+                      },
+                    ];
 
-                      {/* Tier 2: Two Subjects */}
-                      <div className="p-3 bg-white rounded-lg border border-neutral-200 space-y-1">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-bold text-neutral-900">
-                            Tier 2: Two Subjects
-                          </label>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">
-                            2-Sub Combo
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-neutral-400">
-                          Payout when student enrolls in exactly 2 subjects
-                        </p>
-                        <div className="relative mt-1">
-                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-400">
-                            ₹
-                          </span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="10"
-                            value={staffPayRuleForm.settlement.twoSubjectsValue || ''}
-                            onChange={(e) =>
-                              setStaffPayRuleForm((prev) => ({
-                                ...prev,
-                                settlement: {
-                                  ...prev.settlement,
-                                  twoSubjectsValue: Number(e.target.value) || 0,
-                                },
-                              }))
-                            }
-                            placeholder="e.g. 600"
-                            className="w-full pl-6 pr-3 py-1.5 text-xs font-mono font-bold bg-neutral-50 border border-neutral-300 rounded-lg text-black focus:outline-none focus:border-[#FF8500]"
-                          />
-                        </div>
-                      </div>
+                    const allSamePct =
+                      staffPayRuleForm.settlement.allSubjectsType === 'PERCENTAGE' &&
+                      staffPayRuleForm.settlement.twoSubjectsType === 'PERCENTAGE' &&
+                      staffPayRuleForm.settlement.singleSubjectType === 'PERCENTAGE';
 
-                      {/* Tier 3: Single Subject */}
-                      <div className="p-3 bg-white rounded-lg border border-neutral-200 space-y-1">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-bold text-neutral-900">
-                            Tier 3: Single Subject
-                          </label>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 font-semibold">
-                            Individual Sub
-                          </span>
+                    const applyAllTiersType = (nextType: TierCalculationType) => {
+                      setStaffPayRuleForm((prev) => ({
+                        ...prev,
+                        settlement: {
+                          ...prev.settlement,
+                          mode: 'STUDENT_TIER_BASED',
+                          allSubjectsType: nextType,
+                          twoSubjectsType: nextType,
+                          singleSubjectType: nextType,
+                          allSubjectsValue:
+                            nextType === 'PERCENTAGE' && prev.settlement.allSubjectsValue > 100
+                              ? 25
+                              : prev.settlement.allSubjectsValue,
+                          twoSubjectsValue:
+                            nextType === 'PERCENTAGE' && prev.settlement.twoSubjectsValue > 100
+                              ? 35
+                              : prev.settlement.twoSubjectsValue,
+                          singleSubjectValue:
+                            nextType === 'PERCENTAGE' && prev.settlement.singleSubjectValue > 100
+                              ? 70
+                              : prev.settlement.singleSubjectValue,
+                        },
+                      }));
+                    };
+
+                    return (
+                      <div className="p-3.5 bg-neutral-50/80 rounded-xl border border-neutral-200 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-[#FF8500]" />
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-700">
+                              2. Payout Rates (Per Enrolled Student — Fixed ₹ or %)
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-semibold text-neutral-500 uppercase tracking-wider">
+                              All Tiers:
+                            </span>
+                            <div className="inline-flex items-center bg-neutral-200/70 p-0.5 rounded-lg">
+                              <button
+                                type="button"
+                                onClick={() => applyAllTiersType('FIXED_AMOUNT')}
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                                  !allSamePct
+                                    ? 'bg-white text-neutral-900 shadow-2xs'
+                                    : 'text-neutral-600 hover:text-black'
+                                }`}
+                              >
+                                Fixed (₹)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyAllTiersType('PERCENTAGE')}
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                                  allSamePct
+                                    ? 'bg-white text-[#CC6B00] shadow-2xs'
+                                    : 'text-neutral-600 hover:text-black'
+                                }`}
+                              >
+                                Percentage (%)
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                        <p className="text-[11px] text-neutral-400">
-                          Payout when student enrolls in 1 individual subject
-                        </p>
-                        <div className="relative mt-1">
-                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-400">
-                            ₹
-                          </span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="10"
-                            value={staffPayRuleForm.settlement.singleSubjectValue || ''}
-                            onChange={(e) =>
-                              setStaffPayRuleForm((prev) => ({
-                                ...prev,
-                                settlement: {
-                                  ...prev.settlement,
-                                  singleSubjectValue: Number(e.target.value) || 0,
-                                },
-                              }))
-                            }
-                            placeholder="e.g. 400"
-                            className="w-full pl-6 pr-3 py-1.5 text-xs font-mono font-bold bg-neutral-50 border border-neutral-300 rounded-lg text-black focus:outline-none focus:border-[#FF8500]"
-                            required
-                          />
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          {tierRows.map((tier) => {
+                            const tierType = staffPayRuleForm.settlement[tier.typeField];
+                            const tierVal = Number(staffPayRuleForm.settlement[tier.valueField]) || 0;
+                            const isPct = tierType === 'PERCENTAGE';
+                            const effectiveRupee = computeTierPayoutAmount(tierType, tierVal, tier.feeAmount);
+
+                            return (
+                              <div key={tier.key} className="p-3 bg-white rounded-lg border border-neutral-200 space-y-2">
+                                <div className="flex items-center justify-between gap-1">
+                                  <label className="text-xs font-bold text-neutral-900">
+                                    {tier.label}
+                                  </label>
+                                  <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${tier.badgeClass}`}>
+                                    {tier.badge}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-neutral-400">
+                                  {tier.description}
+                                </p>
+
+                                {/* Per-Tier Fixed ₹ vs Percentage % Toggle */}
+                                <div className="flex items-center gap-1 bg-neutral-100 p-0.5 rounded-lg">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setStaffPayRuleForm((prev) => ({
+                                        ...prev,
+                                        settlement: {
+                                          ...prev.settlement,
+                                          mode: 'STUDENT_TIER_BASED',
+                                          [tier.typeField]: 'FIXED_AMOUNT',
+                                        },
+                                      }))
+                                    }
+                                    className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                                      !isPct
+                                        ? 'bg-white text-neutral-900 shadow-2xs'
+                                        : 'text-neutral-500 hover:text-black'
+                                    }`}
+                                  >
+                                    Fixed (₹)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setStaffPayRuleForm((prev) => ({
+                                        ...prev,
+                                        settlement: {
+                                          ...prev.settlement,
+                                          mode: 'STUDENT_TIER_BASED',
+                                          [tier.typeField]: 'PERCENTAGE',
+                                          [tier.valueField]:
+                                            Number(prev.settlement[tier.valueField]) > 100
+                                              ? tier.defaultPct
+                                              : prev.settlement[tier.valueField],
+                                        },
+                                      }))
+                                    }
+                                    className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                                      isPct
+                                        ? 'bg-white text-[#CC6B00] shadow-2xs'
+                                        : 'text-neutral-500 hover:text-black'
+                                    }`}
+                                  >
+                                    Percentage (%)
+                                  </button>
+                                </div>
+
+                                <div className="relative">
+                                  {!isPct && (
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-400">
+                                      ₹
+                                    </span>
+                                  )}
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max={isPct ? 100 : undefined}
+                                    step="any"
+                                    value={staffPayRuleForm.settlement[tier.valueField] ?? ''}
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      const parsedVal = raw === '' ? 0 : Number(raw);
+                                      setStaffPayRuleForm((prev) => ({
+                                        ...prev,
+                                        settlement: {
+                                          ...prev.settlement,
+                                          mode: 'STUDENT_TIER_BASED',
+                                          [tier.valueField]: Number.isFinite(parsedVal) ? parsedVal : 0,
+                                        },
+                                      }));
+                                    }}
+                                    placeholder={isPct ? tier.placeholderPct : tier.placeholderFixed}
+                                    className={`w-full ${
+                                      isPct ? 'pl-3 pr-7' : 'pl-6 pr-3'
+                                    } py-1.5 text-xs font-mono font-bold bg-neutral-50 border border-neutral-300 rounded-lg text-black focus:outline-none focus:border-[#FF8500]`}
+                                    required={tier.required}
+                                  />
+                                  {isPct && (
+                                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-500">
+                                      %
+                                    </span>
+                                  )}
+                                </div>
+
+                                {isPct && tierVal > 100 && (
+                                  <div className="flex items-center justify-between gap-1.5 p-1.5 bg-amber-50 border border-amber-200 rounded text-[10px] text-amber-900">
+                                    <span>Max 100%. Switch to ₹{tierVal}?</span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setStaffPayRuleForm((prev) => ({
+                                          ...prev,
+                                          settlement: {
+                                            ...prev.settlement,
+                                            [tier.typeField]: 'FIXED_AMOUNT',
+                                          },
+                                        }))
+                                      }
+                                      className="px-1.5 py-0.5 bg-[#FF8500] text-white rounded font-bold shrink-0 cursor-pointer"
+                                    >
+                                      Use ₹
+                                    </button>
+                                  </div>
+                                )}
+
+                                <div className="text-[10px] text-neutral-500 flex items-center justify-between pt-0.5">
+                                  <span>
+                                    {tier.feeAmount > 0
+                                      ? `Fee: ₹${tier.feeAmount.toLocaleString('en-IN')}`
+                                      : 'Fee not set'}
+                                  </span>
+                                  <span className="font-mono font-semibold text-neutral-800">
+                                    {isPct
+                                      ? tier.feeAmount > 0
+                                        ? `≈ ₹${effectiveRupee.toLocaleString('en-IN')}/std`
+                                        : `${tierVal}% of fee`
+                                      : `₹${tierVal.toLocaleString('en-IN')}/std`}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
+
+                        {(staffPayRuleForm.settlement.allSubjectsType === 'PERCENTAGE' ||
+                          staffPayRuleForm.settlement.twoSubjectsType === 'PERCENTAGE' ||
+                          staffPayRuleForm.settlement.singleSubjectType === 'PERCENTAGE') && (
+                          <div className="p-2.5 bg-white rounded-lg border border-[#FF8500]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <span className="text-xs font-bold text-neutral-900 block">
+                                Percentage (%) Calculation Basis
+                              </span>
+                              <span className="text-[11px] text-neutral-500">
+                                Choose whether % applies to the student&apos;s actual paid amount (recommended for 10-day / low-fee students) or billed course fee.
+                              </span>
+                            </div>
+                            <div className="inline-flex items-center bg-neutral-100 p-0.5 rounded-lg shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setStaffPayRuleForm((prev) => ({
+                                    ...prev,
+                                    settlement: { ...prev.settlement, percentageBasis: 'PAID_AMOUNT' },
+                                  }))
+                                }
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                                  staffPayRuleForm.settlement.percentageBasis !== 'BILLED_AMOUNT'
+                                    ? 'bg-white text-[#CC6B00] shadow-2xs'
+                                    : 'text-neutral-600 hover:text-black'
+                                }`}
+                              >
+                                Actual Paid Fee (₹)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setStaffPayRuleForm((prev) => ({
+                                    ...prev,
+                                    settlement: { ...prev.settlement, percentageBasis: 'BILLED_AMOUNT' },
+                                  }))
+                                }
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                                  staffPayRuleForm.settlement.percentageBasis === 'BILLED_AMOUNT'
+                                    ? 'bg-white text-neutral-900 shadow-2xs'
+                                    : 'text-neutral-600 hover:text-black'
+                                }`}
+                              >
+                                Billed / Course Fee
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   {/* Step 3: Billing Period & Margin */}
                   <div className="p-3.5 bg-neutral-50/80 rounded-xl border border-neutral-200">
@@ -4459,7 +4766,14 @@ export default function FeesPage() {
                         as.compensationRule,
                         as.staffSharePercentage ?? 70,
                       );
-                      const amountPerStudent = Number(parsed.perStudentAmount) || 0;
+                      const { allFee, twoFee, singleFee } = resolveConfiguredFeesForStandard(
+                        as.classId,
+                        as.subjectId,
+                      );
+                      const amountPerStudent =
+                        parsed.mode === 'REVENUE_SHARE_PERCENTAGE'
+                          ? computeTierPayoutAmount('PERCENTAGE', parsed.staffSharePercentage, allFee)
+                          : Number(parsed.perStudentAmount) || 0;
                       const billingPeriod =
                         (as.compensationRule as any)?.config?.billingPeriod ||
                         (as.compensationRule as any)?.billingPeriod ||
@@ -4503,37 +4817,27 @@ export default function FeesPage() {
                       let liveTwoCount = 0;
                       let liveSingleCount = 0;
                       let livePaidStudentsCount = 0;
+                      let liveTierEntitlementSum = 0;
                       let liveRealizedAmount = 0;
 
                       if (filteredEligibleStudents.length > 0) {
+                        const catalogFees = { allFee, twoFee, singleFee };
                         filteredEligibleStudents.forEach((st) => {
-                          const courseEntries = st.enrolledCourses.filter((ec) => ec.courseId === as.classId);
-                          const distinctSubjects = new Set(courseEntries.map((e) => e.subjectName).filter(Boolean));
-                          let stStaffShare = amountPerStudent;
-                          if (distinctSubjects.size >= 3 || courseEntries.some((e) => !e.subjectName)) {
-                            liveAllCount++;
-                            if (parsed.mode === 'STUDENT_TIER_BASED') {
-                              stStaffShare = Number(parsed.allSubjectsValue) || 0;
-                            }
-                          } else if (distinctSubjects.size === 2) {
-                            liveTwoCount++;
-                            if (parsed.mode === 'STUDENT_TIER_BASED') {
-                              stStaffShare = Number(parsed.twoSubjectsValue) || 0;
-                            }
-                          } else {
-                            liveSingleCount++;
-                            if (parsed.mode === 'STUDENT_TIER_BASED') {
-                              stStaffShare = Number(parsed.singleSubjectValue) || 0;
-                            }
-                          }
+                          const { tierKey, stStaffShare, realizedSt } = computeStudentRulePayout(
+                            st,
+                            as,
+                            parsed,
+                            catalogFees,
+                          );
+                          if (tierKey === 'ALL') liveAllCount++;
+                          else if (tierKey === 'TWO_SUBJECTS') liveTwoCount++;
+                          else liveSingleCount++;
 
-                          if (st.overallStatus === 'PAID') {
+                          liveTierEntitlementSum += stStaffShare;
+                          if (st.consolidatedPaid > 0 || st.overallStatus === 'PAID') {
                             livePaidStudentsCount++;
-                            liveRealizedAmount += stStaffShare;
-                          } else if (st.overallStatus === 'PARTIAL' && st.consolidatedBilled > 0 && st.consolidatedPaid > 0) {
-                            livePaidStudentsCount++;
-                            liveRealizedAmount += Math.round(stStaffShare * Math.min(1, st.consolidatedPaid / st.consolidatedBilled));
                           }
+                          liveRealizedAmount += realizedSt;
                         });
                       }
 
@@ -4548,10 +4852,10 @@ export default function FeesPage() {
                           : liveEligibleCount;
 
                       const computedTierEntitlement =
-                        parsed.mode === 'STUDENT_TIER_BASED'
-                          ? liveAllCount * (Number(parsed.allSubjectsValue) || 0) +
-                            liveTwoCount * (Number(parsed.twoSubjectsValue) || 0) +
-                            liveSingleCount * (Number(parsed.singleSubjectValue) || 0)
+                        filteredEligibleStudents.length > 0
+                          ? liveTierEntitlementSum
+                          : parsed.mode === 'STUDENT_TIER_BASED'
+                          ? eligibleStudents * computeTierPayoutAmount(parsed.allSubjectsType, parsed.allSubjectsValue, allFee)
                           : eligibleStudents * amountPerStudent;
 
                       const totalEntitlement =
@@ -4618,24 +4922,40 @@ export default function FeesPage() {
                             <td className="py-3 px-3">
                               {parsed.mode === 'STUDENT_TIER_BASED' ? (
                                 <div className="space-y-0.5">
-                                  <div className="flex items-center gap-1 text-[11px]">
+                                  <div className="flex items-center gap-1 text-[11px] flex-wrap">
                                     <span className="text-neutral-400 text-[10px]">All:</span>
                                     <span className="font-mono font-bold text-neutral-900">
-                                      ₹{Number(parsed.allSubjectsValue || 0).toLocaleString('en-IN')}
+                                      {formatTierRate(parsed.allSubjectsType, parsed.allSubjectsValue)}
                                     </span>
                                     <span className="text-neutral-300">•</span>
                                     <span className="text-neutral-400 text-[10px]">2-Sub:</span>
                                     <span className="font-mono font-semibold text-neutral-800">
-                                      ₹{Number(parsed.twoSubjectsValue || 0).toLocaleString('en-IN')}
+                                      {formatTierRate(parsed.twoSubjectsType, parsed.twoSubjectsValue)}
                                     </span>
                                     <span className="text-neutral-300">•</span>
                                     <span className="text-neutral-400 text-[10px]">1-Sub:</span>
                                     <span className="font-mono font-semibold text-neutral-800">
-                                      ₹{Number(parsed.singleSubjectValue || 0).toLocaleString('en-IN')}
+                                      {formatTierRate(parsed.singleSubjectType, parsed.singleSubjectValue)}
                                     </span>
                                   </div>
                                   <span className="text-[10px] font-medium text-neutral-400">
                                     per student / {billingPeriod.toLowerCase()}
+                                    {(parsed.allSubjectsType === 'PERCENTAGE' ||
+                                      parsed.twoSubjectsType === 'PERCENTAGE' ||
+                                      parsed.singleSubjectType === 'PERCENTAGE') &&
+                                      ` (${parsed.percentageBasis === 'BILLED_AMOUNT' ? 'on billed' : 'on paid'})`}
+                                  </span>
+                                </div>
+                              ) : parsed.mode === 'REVENUE_SHARE_PERCENTAGE' ? (
+                                <div>
+                                  <div className="font-bold font-mono text-neutral-900">
+                                    {parsed.staffSharePercentage}%
+                                    <span className="text-neutral-400 font-normal font-sans text-[10px] ml-1">
+                                      of collected fee
+                                    </span>
+                                  </div>
+                                  <span className="text-[10px] text-neutral-400">
+                                    {billingPeriod.toLowerCase()}
                                   </span>
                                 </div>
                               ) : (
@@ -4785,34 +5105,12 @@ export default function FeesPage() {
                                           </thead>
                                           <tbody className="divide-y divide-neutral-100">
                                             {filteredEligibleStudents.map((st) => {
-                                              const courseEntries = st.enrolledCourses.filter((ec) => ec.courseId === as.classId);
-                                              const distinctSubjects = new Set(courseEntries.map((e) => e.subjectName).filter(Boolean));
-                                              let tierLabel = 'Single Subject';
-                                              let stStaffShare = amountPerStudent;
-
-                                              if (distinctSubjects.size >= 3 || courseEntries.some((e) => !e.subjectName)) {
-                                                tierLabel = 'All Subjects Bundle';
-                                                if (parsed.mode === 'STUDENT_TIER_BASED') {
-                                                  stStaffShare = Number(parsed.allSubjectsValue) || 0;
-                                                }
-                                              } else if (distinctSubjects.size === 2) {
-                                                tierLabel = 'Two Subjects Combo';
-                                                if (parsed.mode === 'STUDENT_TIER_BASED') {
-                                                  stStaffShare = Number(parsed.twoSubjectsValue) || 0;
-                                                }
-                                              } else {
-                                                tierLabel = 'Single Subject';
-                                                if (parsed.mode === 'STUDENT_TIER_BASED') {
-                                                  stStaffShare = Number(parsed.singleSubjectValue) || 0;
-                                                }
-                                              }
-
-                                              let realizedSt = 0;
-                                              if (st.overallStatus === 'PAID') {
-                                                realizedSt = stStaffShare;
-                                              } else if (st.overallStatus === 'PARTIAL' && st.consolidatedBilled > 0 && st.consolidatedPaid > 0) {
-                                                realizedSt = Math.round(stStaffShare * Math.min(1, st.consolidatedPaid / st.consolidatedBilled));
-                                              }
+                                              const { tierLabel, stStaffShare, realizedSt, appliedRateTag } =
+                                                computeStudentRulePayout(st, as, parsed, {
+                                                  allFee,
+                                                  twoFee,
+                                                  singleFee,
+                                                });
 
                                               return (
                                                 <tr key={st.id} className="hover:bg-neutral-50/60">
@@ -4828,10 +5126,20 @@ export default function FeesPage() {
                                                     </span>
                                                   </td>
                                                   <td className="py-2 px-3 text-right font-mono text-neutral-700">
-                                                    ₹{Number(st.consolidatedBilled || 0).toLocaleString('en-IN')}
+                                                    <div>₹{Number(st.consolidatedBilled || 0).toLocaleString('en-IN')}</div>
+                                                    {Number(st.consolidatedPaid || 0) !== Number(st.consolidatedBilled || 0) && (
+                                                      <div className="text-[10px] text-emerald-700">
+                                                        Paid: ₹{Number(st.consolidatedPaid || 0).toLocaleString('en-IN')}
+                                                      </div>
+                                                    )}
                                                   </td>
                                                   <td className="py-2 px-3 text-right font-mono font-bold text-neutral-900">
                                                     ₹{stStaffShare.toLocaleString('en-IN')}
+                                                    {appliedRateTag && (
+                                                      <span className="text-[10px] font-normal text-neutral-500 ml-1">
+                                                        ({appliedRateTag})
+                                                      </span>
+                                                    )}
                                                   </td>
                                                   <td className="py-2 px-3 text-center">
                                                     <span
@@ -8135,9 +8443,18 @@ export default function FeesPage() {
                         subjectId: nextSubjectId,
                         settlement: {
                           ...prev.settlement,
-                          allSubjectsValue: baseFee > 0 ? Math.round((baseFee * 0.2) / 50) * 50 : prev.settlement.allSubjectsValue,
-                          twoSubjectsValue: twoFee > 0 ? Math.round((twoFee * 0.2) / 50) * 50 : prev.settlement.twoSubjectsValue,
-                          singleSubjectValue: singleFee > 0 ? Math.round((singleFee * 0.25) / 50) * 50 : prev.settlement.singleSubjectValue,
+                          allSubjectsValue:
+                            prev.settlement.allSubjectsType === 'FIXED_AMOUNT' && baseFee > 0
+                              ? Math.round(baseFee * 0.2)
+                              : prev.settlement.allSubjectsValue,
+                          twoSubjectsValue:
+                            prev.settlement.twoSubjectsType === 'FIXED_AMOUNT' && twoFee > 0
+                              ? Math.round(twoFee * 0.2)
+                              : prev.settlement.twoSubjectsValue,
+                          singleSubjectValue:
+                            prev.settlement.singleSubjectType === 'FIXED_AMOUNT' && singleFee > 0
+                              ? Math.round(singleFee * 0.25)
+                              : prev.settlement.singleSubjectValue,
                         },
                       }));
                     }}
@@ -8185,9 +8502,18 @@ export default function FeesPage() {
                         subjectId: '',
                         settlement: {
                           ...prev.settlement,
-                          allSubjectsValue: baseFee > 0 ? Math.round((baseFee * 0.2) / 50) * 50 : 0,
-                          twoSubjectsValue: twoFee > 0 ? Math.round((twoFee * 0.2) / 50) * 50 : 0,
-                          singleSubjectValue: singleFee > 0 ? Math.round((singleFee * 0.25) / 50) * 50 : 0,
+                          allSubjectsValue:
+                            prev.settlement.allSubjectsType === 'FIXED_AMOUNT'
+                              ? (baseFee > 0 ? Math.round(baseFee * 0.2) : 0)
+                              : prev.settlement.allSubjectsValue,
+                          twoSubjectsValue:
+                            prev.settlement.twoSubjectsType === 'FIXED_AMOUNT'
+                              ? (twoFee > 0 ? Math.round(twoFee * 0.2) : 0)
+                              : prev.settlement.twoSubjectsValue,
+                          singleSubjectValue:
+                            prev.settlement.singleSubjectType === 'FIXED_AMOUNT'
+                              ? (singleFee > 0 ? Math.round(singleFee * 0.25) : 0)
+                              : prev.settlement.singleSubjectValue,
                         },
                       }));
                     }}
@@ -8257,8 +8583,8 @@ export default function FeesPage() {
                                 settlement: {
                                   ...prev.settlement,
                                   singleSubjectValue:
-                                    subFee > 0
-                                      ? Math.round((subFee * 0.25) / 50) * 50
+                                    prev.settlement.singleSubjectType === 'FIXED_AMOUNT' && subFee > 0
+                                      ? Math.round(subFee * 0.25)
                                       : prev.settlement.singleSubjectValue,
                                 },
                               };
@@ -8406,10 +8732,18 @@ export default function FeesPage() {
                 allCount = totalEligibleStudents;
               }
 
-              // Entitlements per category
-              const allVal = Number(staffPayRuleForm.settlement.allSubjectsValue) || 0;
-              const twoVal = Number(staffPayRuleForm.settlement.twoSubjectsValue) || 0;
-              const singleVal = Number(staffPayRuleForm.settlement.singleSubjectValue) || 0;
+              // Entitlements per category (supports both Fixed ₹ and Percentage %)
+              const allType = staffPayRuleForm.settlement.allSubjectsType;
+              const twoType = staffPayRuleForm.settlement.twoSubjectsType;
+              const singleType = staffPayRuleForm.settlement.singleSubjectType;
+
+              const allRawVal = Number(staffPayRuleForm.settlement.allSubjectsValue) || 0;
+              const twoRawVal = Number(staffPayRuleForm.settlement.twoSubjectsValue) || 0;
+              const singleRawVal = Number(staffPayRuleForm.settlement.singleSubjectValue) || 0;
+
+              const allVal = computeTierPayoutAmount(allType, allRawVal, allSubjectsFee);
+              const twoVal = computeTierPayoutAmount(twoType, twoRawVal, twoSubjectsFee);
+              const singleVal = computeTierPayoutAmount(singleType, singleRawVal, singleSubjectFee);
 
               const allEntitlement = allCount * allVal;
               const twoEntitlement = twoCount * twoVal;
@@ -8427,17 +8761,17 @@ export default function FeesPage() {
               return (
                 <div className="space-y-3.5">
                   {/* Section Title */}
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <div>
                       <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 block">
                         2. Faculty Pay Configuration (Mirrors Selected Course Fee Rules)
                       </span>
                       <p className="text-[11px] text-neutral-500">
-                        Configure independent fixed rupee allocations per eligible student for each enrollment category.
+                        Configure fixed rupee allocations or percentage shares per eligible student for each enrollment category.
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#FFF4E5] text-[#CC6B00] border border-[#FF8500]/25">
-                      Fixed Rupee Allocation Mode
+                      Fixed ₹ / Percentage % Mode
                     </span>
                   </div>
 
@@ -8461,32 +8795,74 @@ export default function FeesPage() {
                         </span>
                       </div>
 
+                      <div className="flex items-center gap-1 bg-neutral-100 p-0.5 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: { ...prev.settlement, mode: 'STUDENT_TIER_BASED', allSubjectsType: 'FIXED_AMOUNT' },
+                            }))
+                          }
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                            allType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
+                          }`}
+                        >
+                          Fixed (₹)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: {
+                                ...prev.settlement,
+                                mode: 'STUDENT_TIER_BASED',
+                                allSubjectsType: 'PERCENTAGE',
+                                allSubjectsValue: prev.settlement.allSubjectsValue > 100 ? 25 : prev.settlement.allSubjectsValue,
+                              },
+                            }))
+                          }
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                            allType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
+                          }`}
+                        >
+                          Percentage (%)
+                        </button>
+                      </div>
+
                       <div>
                         <label className="text-xs font-semibold text-neutral-700 block mb-1">
-                          Faculty Amount / Student (₹) <span className="text-red-500">*</span>
+                          {allType === 'PERCENTAGE' ? 'Faculty Share (%)' : 'Faculty Amount / Student (₹)'} <span className="text-red-500">*</span>
                         </label>
                         <div className="relative">
-                          <span className="absolute left-3 top-2 text-sm text-neutral-400 font-bold">₹</span>
+                          {allType !== 'PERCENTAGE' && (
+                            <span className="absolute left-3 top-2 text-sm text-neutral-400 font-bold">₹</span>
+                          )}
                           <input
                             type="number"
                             min="0"
+                            max={allType === 'PERCENTAGE' ? 100 : undefined}
                             step="any"
-                            value={staffPayRuleForm.settlement.allSubjectsValue}
+                            value={staffPayRuleForm.settlement.allSubjectsValue ?? ''}
+                            onFocus={(e) => e.target.select()}
                             onChange={(e) =>
                               setStaffPayRuleForm((prev) => ({
                                 ...prev,
                                 settlement: {
                                   ...prev.settlement,
                                   mode: 'STUDENT_TIER_BASED',
-                                  allSubjectsType: 'FIXED_AMOUNT',
-                                  allSubjectsValue: Number(e.target.value) || 0,
+                                  allSubjectsValue: e.target.value === '' ? 0 : Number(e.target.value),
                                 },
                               }))
                             }
-                            className="w-full pl-8 pr-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-sm font-mono font-bold text-neutral-900 focus:outline-none focus:border-[#FF8500] focus:ring-1 focus:ring-[#FF8500]"
-                            placeholder="e.g. 1000"
+                            className={`w-full ${allType === 'PERCENTAGE' ? 'pl-3 pr-8' : 'pl-8 pr-3'} py-1.5 bg-white border border-neutral-200 rounded-lg text-sm font-mono font-bold text-neutral-900 focus:outline-none focus:border-[#FF8500] focus:ring-1 focus:ring-[#FF8500]`}
+                            placeholder={allType === 'PERCENTAGE' ? 'e.g. 25' : 'e.g. 112'}
                             required
                           />
+                          {allType === 'PERCENTAGE' && (
+                            <span className="absolute right-3 top-2 text-sm text-neutral-400 font-bold">%</span>
+                          )}
                         </div>
                       </div>
 
@@ -8516,33 +8892,75 @@ export default function FeesPage() {
                         </span>
                       </div>
 
+                      <div className="flex items-center gap-1 bg-neutral-100 p-0.5 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: { ...prev.settlement, mode: 'STUDENT_TIER_BASED', twoSubjectsType: 'FIXED_AMOUNT' },
+                            }))
+                          }
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                            twoType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
+                          }`}
+                        >
+                          Fixed (₹)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: {
+                                ...prev.settlement,
+                                mode: 'STUDENT_TIER_BASED',
+                                twoSubjectsType: 'PERCENTAGE',
+                                twoSubjectsValue: prev.settlement.twoSubjectsValue > 100 ? 35 : prev.settlement.twoSubjectsValue,
+                              },
+                            }))
+                          }
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                            twoType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
+                          }`}
+                        >
+                          Percentage (%)
+                        </button>
+                      </div>
+
                       <div>
                         <label className="text-xs font-semibold text-neutral-700 block mb-1">
-                          Faculty Amount / Student (₹) <span className="text-red-500">*</span>
+                          {twoType === 'PERCENTAGE' ? 'Faculty Share (%)' : 'Faculty Amount / Student (₹)'} <span className="text-red-500">*</span>
                         </label>
                         <div className="relative">
-                          <span className="absolute left-3 top-2 text-sm text-neutral-400 font-bold">₹</span>
+                          {twoType !== 'PERCENTAGE' && (
+                            <span className="absolute left-3 top-2 text-sm text-neutral-400 font-bold">₹</span>
+                          )}
                           <input
                             type="number"
                             min="0"
+                            max={twoType === 'PERCENTAGE' ? 100 : undefined}
                             step="any"
-                            value={staffPayRuleForm.settlement.twoSubjectsValue}
+                            value={staffPayRuleForm.settlement.twoSubjectsValue ?? ''}
+                            onFocus={(e) => e.target.select()}
                             onChange={(e) =>
                               setStaffPayRuleForm((prev) => ({
                                 ...prev,
                                 settlement: {
                                   ...prev.settlement,
                                   mode: 'STUDENT_TIER_BASED',
-                                  twoSubjectsType: 'FIXED_AMOUNT',
-                                  twoSubjectsValue: Number(e.target.value) || 0,
+                                  twoSubjectsValue: e.target.value === '' ? 0 : Number(e.target.value),
                                   includeTwoSubjects: true,
                                 },
                               }))
                             }
-                            className="w-full pl-8 pr-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-sm font-mono font-bold text-neutral-900 focus:outline-none focus:border-[#FF8500] focus:ring-1 focus:ring-[#FF8500]"
-                            placeholder="e.g. 700"
+                            className={`w-full ${twoType === 'PERCENTAGE' ? 'pl-3 pr-8' : 'pl-8 pr-3'} py-1.5 bg-white border border-neutral-200 rounded-lg text-sm font-mono font-bold text-neutral-900 focus:outline-none focus:border-[#FF8500] focus:ring-1 focus:ring-[#FF8500]`}
+                            placeholder={twoType === 'PERCENTAGE' ? 'e.g. 35' : 'e.g. 255'}
                             required
                           />
+                          {twoType === 'PERCENTAGE' && (
+                            <span className="absolute right-3 top-2 text-sm text-neutral-400 font-bold">%</span>
+                          )}
                         </div>
                       </div>
 
@@ -8573,32 +8991,74 @@ export default function FeesPage() {
                         </span>
                       </div>
 
+                      <div className="flex items-center gap-1 bg-neutral-100 p-0.5 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: { ...prev.settlement, mode: 'STUDENT_TIER_BASED', singleSubjectType: 'FIXED_AMOUNT' },
+                            }))
+                          }
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                            singleType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
+                          }`}
+                        >
+                          Fixed (₹)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: {
+                                ...prev.settlement,
+                                mode: 'STUDENT_TIER_BASED',
+                                singleSubjectType: 'PERCENTAGE',
+                                singleSubjectValue: prev.settlement.singleSubjectValue > 100 ? 70 : prev.settlement.singleSubjectValue,
+                              },
+                            }))
+                          }
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+                            singleType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
+                          }`}
+                        >
+                          Percentage (%)
+                        </button>
+                      </div>
+
                       <div>
                         <label className="text-xs font-semibold text-neutral-700 block mb-1">
-                          Faculty Amount / Student (₹) <span className="text-red-500">*</span>
+                          {singleType === 'PERCENTAGE' ? 'Faculty Share (%)' : 'Faculty Amount / Student (₹)'} <span className="text-red-500">*</span>
                         </label>
                         <div className="relative">
-                          <span className="absolute left-3 top-2 text-sm text-neutral-400 font-bold">₹</span>
+                          {singleType !== 'PERCENTAGE' && (
+                            <span className="absolute left-3 top-2 text-sm text-neutral-400 font-bold">₹</span>
+                          )}
                           <input
                             type="number"
                             min="0"
+                            max={singleType === 'PERCENTAGE' ? 100 : undefined}
                             step="any"
-                            value={staffPayRuleForm.settlement.singleSubjectValue}
+                            value={staffPayRuleForm.settlement.singleSubjectValue ?? ''}
+                            onFocus={(e) => e.target.select()}
                             onChange={(e) =>
                               setStaffPayRuleForm((prev) => ({
                                 ...prev,
                                 settlement: {
                                   ...prev.settlement,
                                   mode: 'STUDENT_TIER_BASED',
-                                  singleSubjectType: 'FIXED_AMOUNT',
-                                  singleSubjectValue: Number(e.target.value) || 0,
+                                  singleSubjectValue: e.target.value === '' ? 0 : Number(e.target.value),
                                 },
                               }))
                             }
-                            className="w-full pl-8 pr-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-sm font-mono font-bold text-neutral-900 focus:outline-none focus:border-[#FF8500] focus:ring-1 focus:ring-[#FF8500]"
-                            placeholder="e.g. 500"
+                            className={`w-full ${singleType === 'PERCENTAGE' ? 'pl-3 pr-8' : 'pl-8 pr-3'} py-1.5 bg-white border border-neutral-200 rounded-lg text-sm font-mono font-bold text-neutral-900 focus:outline-none focus:border-[#FF8500] focus:ring-1 focus:ring-[#FF8500]`}
+                            placeholder={singleType === 'PERCENTAGE' ? 'e.g. 70' : 'e.g. 66'}
                             required
                           />
+                          {singleType === 'PERCENTAGE' && (
+                            <span className="absolute right-3 top-2 text-sm text-neutral-400 font-bold">%</span>
+                          )}
                         </div>
                       </div>
 
@@ -8610,6 +9070,54 @@ export default function FeesPage() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Optional Percentage Calculation Basis Selector */}
+                  {(allType === 'PERCENTAGE' || twoType === 'PERCENTAGE' || singleType === 'PERCENTAGE') && (
+                    <div className="p-3 bg-white rounded-xl border border-[#FF8500]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-bold text-neutral-900 block">
+                          Percentage (%) Calculation Basis
+                        </span>
+                        <span className="text-[11px] text-neutral-500">
+                          Choose whether % applies to actual paid fees (for 10-day / low-fee students) or billed course fees.
+                        </span>
+                      </div>
+                      <div className="inline-flex items-center bg-neutral-100 p-0.5 rounded-lg shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: { ...prev.settlement, percentageBasis: 'PAID_AMOUNT' },
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                            staffPayRuleForm.settlement.percentageBasis !== 'BILLED_AMOUNT'
+                              ? 'bg-white text-[#CC6B00] shadow-2xs'
+                              : 'text-neutral-600 hover:text-black'
+                          }`}
+                        >
+                          Actual Paid Fee (₹)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStaffPayRuleForm((prev) => ({
+                              ...prev,
+                              settlement: { ...prev.settlement, percentageBasis: 'BILLED_AMOUNT' },
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                            staffPayRuleForm.settlement.percentageBasis === 'BILLED_AMOUNT'
+                              ? 'bg-white text-neutral-900 shadow-2xs'
+                              : 'text-neutral-600 hover:text-black'
+                          }`}
+                        >
+                          Billed / Course Fee
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Live Allocation Preview: 4 Clean Cards (Home Color Code, No Dark Gradients) */}
                   <div className="p-4 bg-neutral-50/80 rounded-xl border border-neutral-200 space-y-3">
@@ -8647,7 +9155,7 @@ export default function FeesPage() {
                           Configured Rates / Student
                         </span>
                         <div className="text-lg font-bold font-mono text-neutral-900">
-                          ₹{allVal.toLocaleString('en-IN')} <span className="text-neutral-300 font-normal">|</span> ₹{twoVal.toLocaleString('en-IN')} <span className="text-neutral-300 font-normal">|</span> ₹{singleVal.toLocaleString('en-IN')}
+                          {formatTierRate(allType, allRawVal)} <span className="text-neutral-300 font-normal">|</span> {formatTierRate(twoType, twoRawVal)} <span className="text-neutral-300 font-normal">|</span> {formatTierRate(singleType, singleRawVal)}
                         </div>
                         <span className="text-xs text-neutral-500 block">
                           All • 2-Sub • 1-Sub
@@ -8696,7 +9204,7 @@ export default function FeesPage() {
                 <span className="w-2 h-2 rounded-full bg-[#FF8500]" />
                 <span className="font-semibold text-neutral-800">Active Rule:</span>
                 <span className="font-mono font-bold text-[#CC6B00]">
-                  All: ₹{Number(staffPayRuleForm.settlement.allSubjectsValue || 0).toLocaleString('en-IN')} • 2-Sub: ₹{Number(staffPayRuleForm.settlement.twoSubjectsValue || 0).toLocaleString('en-IN')} • 1-Sub: ₹{Number(staffPayRuleForm.settlement.singleSubjectValue || 0).toLocaleString('en-IN')}
+                  All: {formatTierRate(staffPayRuleForm.settlement.allSubjectsType, staffPayRuleForm.settlement.allSubjectsValue)} • 2-Sub: {formatTierRate(staffPayRuleForm.settlement.twoSubjectsType, staffPayRuleForm.settlement.twoSubjectsValue)} • 1-Sub: {formatTierRate(staffPayRuleForm.settlement.singleSubjectType, staffPayRuleForm.settlement.singleSubjectValue)}
                 </span>
               </div>
 

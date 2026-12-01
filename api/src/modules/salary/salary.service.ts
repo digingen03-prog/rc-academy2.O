@@ -11,6 +11,7 @@ import { Decimal } from '@prisma/client/runtime/library';
 import {
   UpdateSalaryConfigDto,
   CreatePayoutDto,
+  DirectSettleStaffDto,
   ProcessPayoutDto,
   ResolveExceptionDto,
   SalaryLedgerQueryDto,
@@ -21,6 +22,7 @@ import {
 import {
   calculateStaffSettlement,
   calculateMonthlySalaryProration,
+  resolveStudentFeeForTier,
   StudentTier,
 } from '../staff/staff-settlement.helper';
 
@@ -265,6 +267,12 @@ export class SalaryService {
         },
       });
 
+      const feeConfigs = (tx as any).courseFeeConfig?.findMany
+        ? await (tx as any).courseFeeConfig.findMany({
+            where: { classId, isActive: true },
+          })
+        : [];
+
       const createdLedgers: any[] = [];
 
       for (const assign of assignments) {
@@ -305,10 +313,19 @@ export class SalaryService {
             }
           }
 
+          const studentFee = resolveStudentFeeForTier(
+            feeConfigs,
+            classId,
+            studentTier,
+            assign.subjectId,
+          );
+
           const calc = calculateStaffSettlement({
             compensationRule: assign.compensationRule,
             studentTier,
-            collectedAmount: new Decimal(0),
+            collectedAmount: new Decimal(studentFee),
+            defaultStaffRate: assign.staffSharePercentage ?? 70,
+            studentFee: new Decimal(studentFee),
           });
 
           const ledger = await tx.staffAccrualLedger.create({
@@ -1501,7 +1518,7 @@ export class SalaryService {
     const activeAccruals = await this.prisma.staffAccrualLedger.findMany({
       where: {
         type: 'ACCRUAL',
-        payPeriod: targetMonth,
+        ...(month === 'ALL' ? {} : { payPeriod: targetMonth }),
       },
     });
 
@@ -1559,7 +1576,7 @@ export class SalaryService {
         const proration = calculateMonthlySalaryProration(
           Number(u.fixedSalaryAmount),
           userJoinDate,
-          currentMonth,
+          targetMonth,
         );
         agg.accrued = new Decimal(proration.proratedSalary);
         agg.pending = new Decimal(proration.proratedSalary);
@@ -1649,39 +1666,303 @@ export class SalaryService {
   }
 
   // ==========================================
-  // DIRECT SETTLE STAFF (ONE-CLICK)
+  // DIRECT SETTLE STAFF (FULL OR SPLIT PAYOUT)
   // ==========================================
 
-  async directSettleStaff(
-    dto: {
-      staffId: string;
-      paymentMethod?: string;
-      reference?: string;
-      notes?: string;
-      ledgerIds?: string[];
-    },
-    actorId: string,
-  ) {
-    const payout = await this.createPayout(
-      {
-        staffId: dto.staffId,
-        paymentMethod: dto.paymentMethod,
-        reference: dto.reference,
-        notes: dto.notes,
-        ledgerIds: dto.ledgerIds,
-      },
-      actorId,
-    );
+  private async generateNextPayoutNumber(tx: Prisma.TransactionClient): Promise<string> {
+    const year = new Date().getFullYear();
+    const prefix = `PAY-${year}-`;
+    const existing = await tx.staffSalaryPayout.findMany({
+      where: { payoutNumber: { startsWith: prefix } },
+      select: { payoutNumber: true },
+    });
 
-    return this.processPayout(
-      payout.id,
-      {
-        action: 'PAY',
-        transactionRef: dto.reference,
-        notes: dto.notes,
-      },
-      actorId,
-    );
+    let maxSeq = 0;
+    for (const row of existing) {
+      const seq = parseInt(row.payoutNumber.slice(prefix.length), 10);
+      if (Number.isFinite(seq) && seq > maxSeq) {
+        maxSeq = seq;
+      }
+    }
+
+    return `${prefix}${String(maxSeq + 1).padStart(5, '0')}`;
+  }
+
+  async directSettleStaff(dto: DirectSettleStaffDto, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const staff = await tx.user.findUnique({
+        where: { id: dto.staffId },
+      });
+      if (!staff) {
+        throw new NotFoundException(`Staff ${dto.staffId} not found`);
+      }
+
+      const now = new Date();
+      const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const targetMonth = dto.month && dto.month !== 'ALL' ? dto.month : currentMonth;
+      const cleanPeriod = targetMonth.replace(/[^A-Za-z0-9]/g, '');
+
+      // Materialize un-materialized StaffAccrualLedger / Fixed Salary balances into StaffSalaryLedger
+      if (!dto.ledgerIds || dto.ledgerIds.length === 0) {
+        const allStaffLedgers = await tx.staffSalaryLedger.findMany({
+          where: { userId: dto.staffId, isReversed: false },
+          select: { earnedAmount: true },
+        });
+        const ledgerTotal = allStaffLedgers.reduce(
+          (sum, l) => sum.add(l.earnedAmount),
+          new Decimal(0),
+        );
+
+        const accrualRows = await tx.staffAccrualLedger.findMany({
+          where: {
+            staffId: dto.staffId,
+            type: 'ACCRUAL',
+            ...(dto.month === 'ALL' ? {} : { payPeriod: targetMonth }),
+          },
+          select: { amount: true },
+        });
+
+        if (accrualRows.length > 0) {
+          const accruedSum = accrualRows.reduce(
+            (sum, a) => sum.add(a.amount || 0),
+            new Decimal(0),
+          );
+          if (accruedSum.gt(ledgerTotal)) {
+            const diff = accruedSum.sub(ledgerTotal).toDecimalPlaces(2);
+            await tx.staffSalaryLedger.create({
+              data: {
+                userId: dto.staffId,
+                compensationModel: staff.compensationModel || 'REVENUE_SHARING',
+                payPeriod: targetMonth,
+                receiptNumber: `ACCR-${staff.id.substring(0, 6).toUpperCase()}-${cleanPeriod}`,
+                collectedAmount: diff,
+                staffPoolRate: new Decimal(100.0),
+                academyShareRate: new Decimal(0.0),
+                staffPoolAmount: diff,
+                academyShareAmount: new Decimal(0.0),
+                earnedAmount: diff,
+                ruleApplied: 'FACULTY_ACCRUAL_SYNC',
+                notes: `Synced monthly faculty accrual (${targetMonth})`,
+                status: 'ACCRUED',
+              },
+            });
+          }
+        } else if (
+          ledgerTotal.eq(0) &&
+          staff.fixedSalaryAmount &&
+          Number(staff.fixedSalaryAmount) > 0
+        ) {
+          const userJoinDate =
+            staff.dateOfJoining || staff.compensationEffectiveDate || staff.createdAt;
+          const proration = calculateMonthlySalaryProration(
+            Number(staff.fixedSalaryAmount),
+            userJoinDate,
+            targetMonth,
+          );
+          if (proration.proratedSalary > 0) {
+            const proratedDec = new Decimal(proration.proratedSalary).toDecimalPlaces(2);
+            await tx.staffSalaryLedger.create({
+              data: {
+                userId: dto.staffId,
+                compensationModel: 'FIXED_SALARY',
+                payPeriod: targetMonth,
+                receiptNumber: `FIX-${staff.id.substring(0, 6).toUpperCase()}-${cleanPeriod}`,
+                collectedAmount: proratedDec,
+                staffPoolRate: new Decimal(100.0),
+                academyShareRate: new Decimal(0.0),
+                staffPoolAmount: proratedDec,
+                academyShareAmount: new Decimal(0.0),
+                earnedAmount: proratedDec,
+                ruleApplied: 'FIXED_SALARY_ACCRUAL',
+                notes: `Fixed salary accrual (${targetMonth})`,
+                status: 'ACCRUED',
+              },
+            });
+          }
+        }
+      }
+
+      const ledgerWhere: any = {
+        userId: dto.staffId,
+        isReversed: false,
+        status: 'ACCRUED',
+      };
+      if (dto.ledgerIds && dto.ledgerIds.length > 0) {
+        ledgerWhere.id = { in: dto.ledgerIds };
+      }
+
+      const accruedEntries = await tx.staffSalaryLedger.findMany({
+        where: ledgerWhere,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+
+      if (accruedEntries.length === 0) {
+        const approvedCount = await tx.staffSalaryLedger.count({
+          where: { userId: dto.staffId, isReversed: false, status: 'APPROVED' },
+        });
+        if (approvedCount > 0) {
+          throw new BadRequestException(
+            'Pending balance is linked to an existing approved payout awaiting confirmation.',
+          );
+        }
+        throw new BadRequestException('No accrued earnings available for payout');
+      }
+
+      const availableDecimal = accruedEntries
+        .reduce((sum, l) => sum.add(l.earnedAmount), new Decimal(0))
+        .toDecimalPlaces(2);
+
+      if (availableDecimal.lte(0)) {
+        throw new BadRequestException('No positive pending settlement balance available');
+      }
+
+      let requestedDecimal = availableDecimal;
+      if (dto.amount !== undefined && dto.amount !== null) {
+        requestedDecimal = new Decimal(dto.amount).toDecimalPlaces(2);
+        if (requestedDecimal.lte(0)) {
+          throw new BadRequestException('Settlement amount must be greater than zero');
+        }
+        if (requestedDecimal.gt(availableDecimal)) {
+          throw new BadRequestException(
+            `Requested amount (₹${requestedDecimal.toFixed(2)}) exceeds pending balance (₹${availableDecimal.toFixed(2)})`,
+          );
+        }
+      }
+
+      const payoutNumber = await this.generateNextPayoutNumber(tx);
+      const payout = await tx.staffSalaryPayout.create({
+        data: {
+          payoutNumber,
+          userId: dto.staffId,
+          totalAmount: requestedDecimal,
+          status: 'PAID',
+          paymentMethod: dto.paymentMethod || 'BANK_TRANSFER',
+          reference: dto.reference,
+          notes: dto.notes,
+          approvedById: actorId,
+          approvedAt: now,
+          paidById: actorId,
+          paidAt: now,
+        },
+      });
+
+      const negativeEntries = accruedEntries.filter((l) => new Decimal(l.earnedAmount).lte(0));
+      const positiveEntries = accruedEntries.filter((l) => new Decimal(l.earnedAmount).gt(0));
+      const negativeSum = negativeEntries.reduce(
+        (sum, l) => sum.add(l.earnedAmount),
+        new Decimal(0),
+      );
+
+      // Settle negative adjustments alongside enough positive accruals so total === requestedDecimal
+      let remainingPositiveNeeded = requestedDecimal.sub(negativeSum).toDecimalPlaces(2);
+      const fullPaidIds: string[] = negativeEntries.map((l) => l.id);
+
+      for (const entry of positiveEntries) {
+        if (remainingPositiveNeeded.lte(0)) break;
+        const entryEarned = new Decimal(entry.earnedAmount);
+
+        if (entryEarned.lte(remainingPositiveNeeded)) {
+          fullPaidIds.push(entry.id);
+          remainingPositiveNeeded = remainingPositiveNeeded.sub(entryEarned).toDecimalPlaces(2);
+        } else {
+          // Split boundary ledger row proportionally into PAID slice + ACCRUED remainder
+          const settledEarned = remainingPositiveNeeded.toDecimalPlaces(2);
+          const unsettledEarned = entryEarned.sub(settledEarned).toDecimalPlaces(2);
+          const ratio = settledEarned.div(entryEarned);
+
+          const entryCollected = new Decimal(entry.collectedAmount || 0);
+          const settledCollected = entryCollected.mul(ratio).toDecimalPlaces(2);
+          const unsettledCollected = entryCollected.sub(settledCollected).toDecimalPlaces(2);
+
+          const entryPool = new Decimal(entry.staffPoolAmount || 0);
+          const settledPool = entryPool.mul(ratio).toDecimalPlaces(2);
+          const unsettledPool = entryPool.sub(settledPool).toDecimalPlaces(2);
+
+          const entryAcademy = new Decimal(entry.academyShareAmount || 0);
+          const settledAcademy = entryAcademy.mul(ratio).toDecimalPlaces(2);
+          const unsettledAcademy = entryAcademy.sub(settledAcademy).toDecimalPlaces(2);
+
+          await tx.staffSalaryLedger.update({
+            where: { id: entry.id },
+            data: {
+              collectedAmount: settledCollected,
+              staffPoolAmount: settledPool,
+              academyShareAmount: settledAcademy,
+              earnedAmount: settledEarned,
+              status: 'PAID',
+              payoutId: payout.id,
+              payoutReference: payoutNumber,
+              payoutDate: now,
+            },
+          });
+
+          await tx.staffSalaryLedger.create({
+            data: {
+              userId: entry.userId,
+              compensationModel: entry.compensationModel,
+              assignmentId: entry.assignmentId,
+              classId: entry.classId,
+              subjectId: entry.subjectId,
+              paymentId: entry.paymentId,
+              paymentAllocationId: entry.paymentAllocationId,
+              receiptNumber: entry.receiptNumber,
+              collectedAmount: unsettledCollected,
+              staffPoolRate: entry.staffPoolRate,
+              academyShareRate: entry.academyShareRate,
+              academyShareAmount: unsettledAcademy,
+              staffPoolAmount: unsettledPool,
+              earnedAmount: unsettledEarned,
+              ruleApplied: entry.ruleApplied,
+              payPeriod: entry.payPeriod,
+              notes: entry.notes
+                ? `${entry.notes} (Remaining split balance after ${payoutNumber})`
+                : `Remaining split balance after ${payoutNumber}`,
+              status: 'ACCRUED',
+            },
+          });
+
+          remainingPositiveNeeded = new Decimal(0);
+        }
+      }
+
+      if (fullPaidIds.length > 0) {
+        await tx.staffSalaryLedger.updateMany({
+          where: { id: { in: fullPaidIds } },
+          data: {
+            status: 'PAID',
+            payoutId: payout.id,
+            payoutReference: payoutNumber,
+            payoutDate: now,
+          },
+        });
+      }
+
+      const remainingPending = availableDecimal.sub(requestedDecimal).toDecimalPlaces(2);
+
+      await tx.auditLog.create({
+        data: {
+          actorId,
+          action: 'STAFF_SALARY_PAYOUT_EXECUTED',
+          entityType: 'StaffSalaryPayout',
+          entityId: payout.id,
+          details: {
+            payoutNumber,
+            staffId: dto.staffId,
+            amount: Number(requestedDecimal),
+            remainingPending: Number(remainingPending),
+            isPartial: remainingPending.gt(0),
+            ref: dto.reference,
+          },
+        },
+      });
+
+      return {
+        ...payout,
+        settledAmount: Number(requestedDecimal),
+        remainingPending: Number(remainingPending),
+        isPartial: remainingPending.gt(0),
+      };
+    });
   }
 
   // ==========================================
@@ -1778,8 +2059,7 @@ export class SalaryService {
     );
 
     return this.prisma.$transaction(async (tx) => {
-      const payoutCount = await tx.staffSalaryPayout.count();
-      const payoutNumber = `PAY-${new Date().getFullYear()}-${String(payoutCount + 1).padStart(5, '0')}`;
+      const payoutNumber = await this.generateNextPayoutNumber(tx);
 
       const payout = await tx.staffSalaryPayout.create({
         data: {

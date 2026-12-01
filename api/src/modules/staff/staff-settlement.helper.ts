@@ -33,8 +33,11 @@ export const CompensationRuleSchema = z.object({
       perStudentAmount: z.number().min(0).optional(),
       staffSharePercentage: z.number().min(0).max(100).optional(),
       customFallbackTier: z.enum(['ALL', 'TWO_SUBJECTS', 'SINGLE']).optional(),
+      percentageBasis: z.enum(['PAID_AMOUNT', 'BILLED_AMOUNT']).optional(),
       subjectId: z.string().optional(),
       billingPeriod: z.string().optional(),
+      settlementTrigger: z.string().optional(),
+      marginPct: z.number().min(0).max(100).optional(),
       label: z.string().optional(),
       notes: z.string().optional(),
     })
@@ -56,8 +59,11 @@ export interface StaffSettlementConfig {
   perStudentAmount?: number;
   staffSharePercentage?: number;
   customFallbackTier?: 'ALL' | 'TWO_SUBJECTS' | 'SINGLE';
+  percentageBasis?: 'PAID_AMOUNT' | 'BILLED_AMOUNT';
   subjectId?: string;
   billingPeriod?: string;
+  settlementTrigger?: string;
+  marginPct?: number;
   label?: string;
   notes?: string;
 }
@@ -122,6 +128,10 @@ export function parseStaffSettlementRule(
           twoSubjects: cfg.twoSubjects,
           singleSubject: cfg.singleSubject,
           customFallbackTier: cfg.customFallbackTier,
+          percentageBasis: cfg.percentageBasis,
+          billingPeriod: cfg.billingPeriod,
+          settlementTrigger: cfg.settlementTrigger,
+          marginPct: cfg.marginPct,
         },
       };
     }
@@ -524,4 +534,97 @@ export function calculateMonthlySalaryProration(
     joiningDate: joinDate.toISOString().split('T')[0],
     month: targetMonth,
   };
+}
+
+/**
+ * Resolves the configured net student fee for a given Standard (classId) and StudentTier from active CourseFeeConfigs.
+ */
+export function resolveStudentFeeForTier(
+  feeConfigs: any[],
+  classId?: string | null,
+  tier?: string | null,
+  subjectId?: string | null,
+  fallbackAmount: number = 5000,
+): number {
+  if (!classId || !Array.isArray(feeConfigs) || feeConfigs.length === 0) {
+    return fallbackAmount;
+  }
+
+  const classConfigs = feeConfigs.filter((c) => c.classId === classId && c.isActive !== false);
+  if (classConfigs.length === 0) {
+    return fallbackAmount;
+  }
+
+  const normalizedTier =
+    tier === 'TWO_SUBJECTS'
+      ? 'TWO_SUBJECTS'
+      : tier === 'SINGLE' || tier === 'SINGLE_SUBJECT' || tier === 'CUSTOM'
+      ? 'SINGLE'
+      : 'ALL';
+
+  const directTierCfg = classConfigs.find(
+    (c) =>
+      Number(c.allSubjectsFee || 0) > 0 ||
+      Number(c.twoSubjectsFee || 0) > 0 ||
+      Number(c.singleSubjectFee || 0) > 0,
+  );
+  if (directTierCfg) {
+    if (normalizedTier === 'ALL' && Number(directTierCfg.allSubjectsFee || 0) > 0) {
+      return Number(directTierCfg.allSubjectsFee);
+    }
+    if (normalizedTier === 'TWO_SUBJECTS' && Number(directTierCfg.twoSubjectsFee || 0) > 0) {
+      return Number(directTierCfg.twoSubjectsFee);
+    }
+    if (normalizedTier === 'SINGLE' && Number(directTierCfg.singleSubjectFee || 0) > 0) {
+      return Number(directTierCfg.singleSubjectFee);
+    }
+  }
+
+  const getConfigTier = (c: any): 'ALL' | 'TWO_SUBJECTS' | 'SINGLE' => {
+    const discounts = Array.isArray(c.allowedDiscounts) ? c.allowedDiscounts : [];
+    const tierDisc = discounts.find((d: any) => d && (d.tier || d.type));
+    if (tierDisc?.tier === 'TWO_SUBJECTS' || tierDisc?.type === 'TWO_SUBJECTS_BUNDLE') {
+      return 'TWO_SUBJECTS';
+    }
+    if (
+      tierDisc?.tier === 'SINGLE_SUBJECT' ||
+      tierDisc?.tier === 'SINGLE' ||
+      tierDisc?.type === 'SINGLE_SUBJECT'
+    ) {
+      return 'SINGLE';
+    }
+    if (tierDisc?.tier === 'ALL' || tierDisc?.type === 'ALL_SUBJECTS_BUNDLE') {
+      return 'ALL';
+    }
+    if (c.subjectId) {
+      return 'SINGLE';
+    }
+    const lowerName = (c.name || '').toLowerCase();
+    if (lowerName.includes('2 subject') || lowerName.includes('2 course')) {
+      return 'TWO_SUBJECTS';
+    }
+    if (lowerName.includes('1 subject') || lowerName.includes('1 course')) {
+      return 'SINGLE';
+    }
+    return 'ALL';
+  };
+
+  const getNetConfigAmount = (c: any): number => {
+    if (!c) return fallbackAmount;
+    const discounts = Array.isArray(c.allowedDiscounts) ? c.allowedDiscounts : [];
+    const disc = discounts.find((d: any) => d && Number(d.amount) > 0);
+    return Math.max(0, Number(c.amount || 0) - (disc ? Number(disc.amount) || 0 : 0));
+  };
+
+  if (normalizedTier === 'SINGLE' && subjectId) {
+    const exactSubCfg = classConfigs.find((c) => c.subjectId === subjectId);
+    if (exactSubCfg) return getNetConfigAmount(exactSubCfg);
+  }
+
+  const matchingTierCfg = classConfigs.find((c) => getConfigTier(c) === normalizedTier);
+  if (matchingTierCfg) {
+    return getNetConfigAmount(matchingTierCfg);
+  }
+
+  return getNetConfigAmount(classConfigs[0]);
 }

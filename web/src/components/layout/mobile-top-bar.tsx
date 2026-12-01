@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { LuGraduationCap, LuBell, LuUser } from '@/components/icons';
+import { LuBell, LuUser } from '@/components/icons';
 import { useAuthUser } from '@/lib/auth/use-role';
 
 interface MobileTopBarProps {
@@ -30,9 +30,11 @@ export function MobileTopBar({ title, actions }: MobileTopBarProps) {
     <header className="md:hidden h-14 bg-white border-b border-neutral-200 px-4 flex items-center justify-between shrink-0 sticky top-0 z-header">
       {/* Brand & Page Context */}
       <div className="flex items-center gap-2.5 min-w-0">
-        <div className="w-8 h-8 rounded-lg bg-[#FF8500] flex items-center justify-center text-white shadow-xs shrink-0">
-          <LuGraduationCap className="w-4 h-4" />
-        </div>
+        <img
+          src="/logo.png"
+          alt="RC Academy Logo"
+          className="w-8 h-8 rounded-lg object-contain shrink-0"
+        />
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <span className="text-[11px] font-semibold text-[#CC6B00] uppercase tracking-wider">RCA</span>

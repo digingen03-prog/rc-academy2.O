@@ -10,7 +10,6 @@ import {
   CreditCard,
   BookOpen,
   FileCheck2,
-  GraduationCap,
   Layers,
   UserCheck,
   Calendar,
@@ -78,13 +77,17 @@ export function Sidebar() {
         }`}
       >
         {/* Brand Header */}
-        <div className="h-[70px] px-6 flex items-center justify-between border-b border-neutral-200">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-[#FF8500] flex items-center justify-center text-white shadow-subtle shrink-0">
-              <GraduationCap className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="font-bold text-sm tracking-tight text-black leading-none">RC Academy</h1>
+        <div className="h-[70px] px-5 flex items-center justify-between border-b border-neutral-200">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/logo.png"
+              alt="RC Academy Logo"
+              className="w-10 h-10 rounded-lg object-contain shrink-0"
+            />
+            <div className="min-w-0">
+              <h1 className="font-bold text-sm tracking-tight text-black leading-none truncate">
+                RC Academy
+              </h1>
               <span className="text-[10px] text-[#CC6B00] font-semibold tracking-wider uppercase mt-0.5 block">
                 Version 2.0
               </span>

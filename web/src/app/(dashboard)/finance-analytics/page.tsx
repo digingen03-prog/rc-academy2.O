@@ -184,10 +184,18 @@ export default function FinanceAnalyticsPage() {
 
   // Settlement Processing Modal
   const [settlingStaff, setSettlingStaff] = useState<StaffSettlementItem | null>(null);
+  const [modalMode, setModalMode] = useState<'settle' | 'history'>('settle');
+  const [modalMonth, setModalMonth] = useState<string>(selectedMonth);
+  const [loadingModalCycle, setLoadingModalCycle] = useState(false);
+  const [settlementAmount, setSettlementAmount] = useState<string>('');
   const [settlementMethod, setSettlementMethod] = useState<'BANK_TRANSFER' | 'UPI' | 'CASH' | 'CHEQUE'>('BANK_TRANSFER');
   const [settlementRef, setSettlementRef] = useState('');
   const [settlementNotes, setSettlementNotes] = useState('');
   const [settlingSubmitting, setSettlingSubmitting] = useState(false);
+  const [settlementModalError, setSettlementModalError] = useState<string | null>(null);
+  const [settlementModalNotice, setSettlementModalNotice] = useState<string | null>(null);
+  const [staffModalHistory, setStaffModalHistory] = useState<PayoutRecord[]>([]);
+  const [loadingModalHistory, setLoadingModalHistory] = useState(false);
 
   // Load all analytics data
   const loadFinanceData = async (monthToLoad = selectedMonth) => {
@@ -219,8 +227,11 @@ export default function FinanceAnalyticsPage() {
       if (Array.isArray(ledgerRes)) {
         setLedgerEntries(ledgerRes);
       }
+
+      return { settlementsRes, payoutsRes };
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to load executive finance analytics');
+      return null;
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -242,36 +253,178 @@ export default function FinanceAnalyticsPage() {
     await loadFinanceData(selectedMonth);
   };
 
-  // Open Direct Settlement Modal
-  const handleOpenSettleModal = (staff: StaffSettlementItem) => {
-    setSettlingStaff(staff);
-    setSettlementMethod('BANK_TRANSFER');
-    setSettlementRef('');
-    setSettlementNotes(`Monthly compensation settlement for ${staff.name} - ${new Date().toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}`);
+  // Format cycle label for notes
+  const formatCycleNote = (monthStr: string) => {
+    if (!monthStr || monthStr === 'ALL') return 'Accumulated Balance';
+    const [yStr, mStr] = monthStr.split('-');
+    const y = parseInt(yStr, 10);
+    const m = parseInt(mStr, 10);
+    if (!isNaN(y) && !isNaN(m) && m >= 1 && m <= 12) {
+      return new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+    }
+    return monthStr;
   };
 
-  // Submit Settlement Payout
+  // Load latest payout history for a single staff member
+  const fetchStaffModalHistory = async (staffId: string) => {
+    try {
+      setLoadingModalHistory(true);
+      const historyRes = await ApiClient.fetch<PayoutRecord[]>(
+        `/salary/payouts?staffId=${encodeURIComponent(staffId)}`,
+      );
+      if (Array.isArray(historyRes)) {
+        setStaffModalHistory(historyRes);
+      }
+    } catch {
+      // Fallback to already-loaded payoutsList slice if request fails
+      setStaffModalHistory(payoutsList.filter((p) => p.staffId === staffId));
+    } finally {
+      setLoadingModalHistory(false);
+    }
+  };
+
+  // Open Direct Settlement or History-Only Modal
+  const handleOpenSettleModal = (
+    staff: StaffSettlementItem,
+    mode: 'settle' | 'history' = 'settle',
+  ) => {
+    setSettlingStaff(staff);
+    setModalMode(mode);
+    setModalMonth(selectedMonth);
+    setSettlementAmount(staff.pendingSettlement > 0 ? String(Number(staff.pendingSettlement.toFixed(2))) : '');
+    setSettlementMethod('BANK_TRANSFER');
+    setSettlementRef('');
+    setSettlementNotes(`Monthly compensation settlement for ${staff.name} - ${formatCycleNote(selectedMonth)}`);
+    setSettlementModalError(null);
+    setSettlementModalNotice(null);
+    setStaffModalHistory(payoutsList.filter((p) => p.staffId === staff.staffId));
+    void fetchStaffModalHistory(staff.staffId);
+  };
+
+  // Switch Monthly Cycle inside the Settlement Modal
+  const handleChangeModalMonth = async (nextMonth: string) => {
+    if (!settlingStaff) return;
+    setModalMonth(nextMonth);
+    setSettlementModalError(null);
+    setSettlementModalNotice(null);
+    setSettlementNotes(
+      `Monthly compensation settlement for ${settlingStaff.name} - ${formatCycleNote(nextMonth)}`,
+    );
+
+    try {
+      setLoadingModalCycle(true);
+      const queryParam = nextMonth && nextMonth !== 'ALL' ? `?month=${encodeURIComponent(nextMonth)}` : '';
+      const [settlementsRes, historyRes] = await Promise.all([
+        ApiClient.fetch<StaffSettlementItem[]>(`/salary/staff-settlements${queryParam}`),
+        ApiClient.fetch<PayoutRecord[]>(
+          `/salary/payouts?staffId=${encodeURIComponent(settlingStaff.staffId)}`,
+        ),
+      ]);
+
+      if (Array.isArray(settlementsRes)) {
+        const matched = settlementsRes.find((item) => item.staffId === settlingStaff.staffId);
+        if (matched) {
+          setSettlingStaff(matched);
+          setSettlementAmount(
+            matched.pendingSettlement > 0 ? String(Number(matched.pendingSettlement.toFixed(2))) : '',
+          );
+        }
+      }
+
+      if (Array.isArray(historyRes)) {
+        setStaffModalHistory(historyRes);
+      }
+    } catch (err: any) {
+      setSettlementModalError(err.message || 'Failed to load cycle settlement data.');
+    } finally {
+      setLoadingModalCycle(false);
+    }
+  };
+
+  // Submit Full or Split Settlement Payout
   const handleExecuteSettlement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settlingStaff) return;
 
+    const parsedAmount = Number(settlementAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setSettlementModalError('Please enter a valid settlement amount greater than ₹0.');
+      return;
+    }
+    if (parsedAmount > Number((settlingStaff.pendingSettlement + 0.001).toFixed(2))) {
+      setSettlementModalError(
+        `Amount cannot exceed the pending settlement balance of ₹${settlingStaff.pendingSettlement.toLocaleString('en-IN')}.`,
+      );
+      return;
+    }
+
     try {
       setSettlingSubmitting(true);
-      await ApiClient.fetch('/salary/settle-staff', {
+      setSettlementModalError(null);
+      setSettlementModalNotice(null);
+
+      const res: any = await ApiClient.fetch('/salary/settle-staff', {
         method: 'POST',
         body: JSON.stringify({
           staffId: settlingStaff.staffId,
+          amount: Number(parsedAmount.toFixed(2)),
+          month: modalMonth,
           paymentMethod: settlementMethod,
           reference: settlementRef.trim() || undefined,
           notes: settlementNotes.trim() || undefined,
         }),
       });
 
-      setSuccessMsg(`Successfully settled ₹${settlingStaff.pendingSettlement.toLocaleString()} for ${settlingStaff.name}!`);
-      setSettlingStaff(null);
-      await loadFinanceData();
+      const settledAmt = Number(res?.settledAmount ?? res?.totalAmount ?? parsedAmount);
+      const remainingAmt = Math.max(
+        0,
+        Number(
+          res?.remainingPending ??
+            Number((settlingStaff.pendingSettlement - settledAmt).toFixed(2)),
+        ),
+      );
+
+      // Refresh main dashboard data & modal cycle snapshot
+      const [refreshed, modalSettlementsRes] = await Promise.all([
+        loadFinanceData(selectedMonth),
+        modalMonth !== selectedMonth
+          ? ApiClient.fetch<StaffSettlementItem[]>(
+              `/salary/staff-settlements${modalMonth && modalMonth !== 'ALL' ? `?month=${encodeURIComponent(modalMonth)}` : ''}`,
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const settlementsRes = modalSettlementsRes || refreshed?.settlementsRes;
+      const payoutsRes = refreshed?.payoutsRes;
+
+      if (remainingAmt > 0) {
+        // Stay in modal on partial/split payout so user sees updated pending + history and can split further
+        const refreshedStaff = Array.isArray(settlementsRes)
+          ? settlementsRes.find((item: StaffSettlementItem) => item.staffId === settlingStaff.staffId)
+          : null;
+        const nextStaffState: StaffSettlementItem = refreshedStaff || {
+          ...settlingStaff,
+          totalPaid: Number((settlingStaff.totalPaid + settledAmt).toFixed(2)),
+          pendingSettlement: remainingAmt,
+          hasPendingSettlement: remainingAmt > 0,
+        };
+        setSettlingStaff(nextStaffState);
+        setSettlementAmount(String(Number(nextStaffState.pendingSettlement.toFixed(2))));
+        setSettlementRef('');
+        setSettlementModalNotice(
+          `Split payout of ₹${settledAmt.toLocaleString('en-IN')} recorded (${res?.payoutNumber || 'PAID'}). Remaining pending: ₹${nextStaffState.pendingSettlement.toLocaleString('en-IN')}.`,
+        );
+        if (Array.isArray(payoutsRes)) {
+          setStaffModalHistory(payoutsRes.filter((p: PayoutRecord) => p.staffId === settlingStaff.staffId));
+        }
+        setSuccessMsg(
+          `Settled ₹${settledAmt.toLocaleString('en-IN')} for ${settlingStaff.name}. Remaining pending: ₹${nextStaffState.pendingSettlement.toLocaleString('en-IN')}.`,
+        );
+      } else {
+        setSuccessMsg(`Successfully settled ₹${settledAmt.toLocaleString('en-IN')} for ${settlingStaff.name}!`);
+        setSettlingStaff(null);
+      }
     } catch (err: any) {
-      alert(`Settlement failed: ${err.message}`);
+      setSettlementModalError(err.message || 'Settlement failed. Please try again.');
     } finally {
       setSettlingSubmitting(false);
     }
@@ -1044,23 +1197,52 @@ export default function FinanceAnalyticsPage() {
                           <td className="py-3.5 px-4 text-right font-mono font-bold text-purple-700">₹{s.pendingSettlement.toLocaleString()}</td>
                           <td className="py-3.5 px-4 text-center">
                             <Badge variant={s.pendingSettlement > 0 ? 'warning' : 'success'}>
-                              {s.pendingSettlement > 0 ? 'Due' : 'Settled'}
+                              {s.pendingSettlement <= 0
+                                ? 'Settled'
+                                : s.totalPaid > 0
+                                  ? 'Partial'
+                                  : 'Due'}
                             </Badge>
                           </td>
                           <td className="py-3.5 px-4 text-right">
                             {s.pendingSettlement > 0 ? (
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                onClick={() => handleOpenSettleModal(s)}
-                                className="text-xs shadow-xs"
-                              >
-                                Settle Now
-                              </Button>
+                              <div className="flex items-center justify-end gap-1.5">
+                                {s.totalPaid > 0 && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleOpenSettleModal(s, 'history')}
+                                    className="text-xs"
+                                    title="View split payment history"
+                                  >
+                                    History
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  onClick={() => handleOpenSettleModal(s, 'settle')}
+                                  className="text-xs shadow-xs"
+                                >
+                                  Settle Now
+                                </Button>
+                              </div>
                             ) : (
-                              <span className="text-xs text-neutral-400 font-semibold flex items-center justify-end gap-1">
-                                <Check className="w-3.5 h-3.5 text-emerald-600" /> Settled
-                              </span>
+                              <div className="flex items-center justify-end gap-2">
+                                <span className="text-xs text-neutral-400 font-semibold flex items-center gap-1">
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" /> Settled
+                                </span>
+                                {(s.totalPaid > 0 || payoutsList.some((p) => p.staffId === s.staffId)) && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleOpenSettleModal(s, 'history')}
+                                    className="text-xs"
+                                  >
+                                    History
+                                  </Button>
+                                )}
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -1234,91 +1416,442 @@ export default function FinanceAnalyticsPage() {
         )}
 
         {/* ==================================================================== */}
-        {/* DIRECT SETTLEMENT EXECUTION MODAL */}
+        {/* DIRECT SETTLEMENT & SPLIT PAYOUT EXECUTION MODAL */}
         {/* ==================================================================== */}
         <Modal
           isOpen={!!settlingStaff}
           onClose={() => setSettlingStaff(null)}
-          title={`Execute Staff Settlement: ${settlingStaff?.name || ''}`}
-          description="Execute direct bank transfer or UPI payout to settle outstanding faculty compensations"
-          maxWidth="lg"
+          title={
+            modalMode === 'history'
+              ? `Settlement History: ${settlingStaff?.name || ''}`
+              : `Staff Settlement & Split Payout: ${settlingStaff?.name || ''}`
+          }
+          description={
+            modalMode === 'history'
+              ? 'Chronological disbursement and split payment history across monthly cycles'
+              : 'Select a monthly cycle, settle full or partial split payouts, and review chronological disbursement history'
+          }
+          maxWidth={modalMode === 'history' ? '2xl' : '4xl'}
         >
-          {settlingStaff && (
-            <form onSubmit={handleExecuteSettlement} className="space-y-4">
-              <div className="p-4 bg-orange-50 border border-orange-200 rounded-xl space-y-1">
-                <span className="text-[11px] uppercase font-bold text-[#FF8500] tracking-wider block">Pending Settlement Amount</span>
-                <div className="text-2xl font-bold font-mono text-black">
-                  ₹{settlingStaff.pendingSettlement.toLocaleString()}
+          {settlingStaff && (() => {
+            const now = new Date();
+            const thisMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+            const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+            const lastMonthStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+
+            const parsedInput = Number(settlementAmount);
+            const isValidAmount =
+              Number.isFinite(parsedInput) &&
+              parsedInput > 0 &&
+              parsedInput <= Number((settlingStaff.pendingSettlement + 0.001).toFixed(2));
+            const remainingAfter = Math.max(
+              0,
+              Number((settlingStaff.pendingSettlement - (Number.isFinite(parsedInput) && parsedInput > 0 ? parsedInput : 0)).toFixed(2)),
+            );
+            const isSplitPayment =
+              isValidAmount && remainingAfter > 0;
+            const totalHistoryPaid = staffModalHistory
+              .filter((p) => p.status === 'PAID')
+              .reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
+
+            return (
+              <div className="space-y-4">
+                {/* Top Summary + Monthly Cycle Switcher */}
+                <div className="p-4 bg-orange-50/70 border border-orange-200 rounded-xl space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+                    <div className="text-xs text-neutral-600">
+                      Role: <strong className="text-neutral-900">{settlingStaff.designation}</strong> ({settlingStaff.compensationModel.replace('_', ' ')})
+                    </div>
+
+                    {/* Interactive Monthly Cycle Changer inside Modal */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-neutral-700 flex items-center gap-1 mr-0.5">
+                        <Calendar className="w-3.5 h-3.5 text-[#FF8500]" />
+                        Cycle:
+                      </span>
+                      <input
+                        type="month"
+                        value={modalMonth === 'ALL' ? '' : modalMonth}
+                        onChange={(e) => handleChangeModalMonth(e.target.value || 'ALL')}
+                        disabled={loadingModalCycle || settlingSubmitting}
+                        className="px-2.5 py-1 bg-white border border-orange-200 rounded-lg text-xs font-bold text-neutral-900 focus:outline-none focus:border-[#FF8500] cursor-pointer"
+                        title="Select monthly cycle"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleChangeModalMonth(thisMonthStr)}
+                        disabled={loadingModalCycle || settlingSubmitting}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                          modalMonth === thisMonthStr
+                            ? 'bg-[#FF8500] text-white border-[#FF8500]'
+                            : 'bg-white text-neutral-700 border-neutral-200 hover:bg-orange-50'
+                        }`}
+                      >
+                        This Month
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleChangeModalMonth(lastMonthStr)}
+                        disabled={loadingModalCycle || settlingSubmitting}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                          modalMonth === lastMonthStr
+                            ? 'bg-[#FF8500] text-white border-[#FF8500]'
+                            : 'bg-white text-neutral-700 border-neutral-200 hover:bg-orange-50'
+                        }`}
+                      >
+                        Last Month
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleChangeModalMonth('ALL')}
+                        disabled={loadingModalCycle || settlingSubmitting}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                          modalMonth === 'ALL'
+                            ? 'bg-neutral-900 text-white border-neutral-900'
+                            : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-100'
+                        }`}
+                      >
+                        All Time
+                      </button>
+                      {loadingModalCycle && (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#FF8500]" />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-white border border-neutral-200 rounded-lg p-3">
+                      <span className="text-[10px] uppercase font-bold text-neutral-500 tracking-wider block">
+                        Total Accrued ({modalMonth === 'ALL' ? 'All Time' : modalMonth})
+                      </span>
+                      <span className="text-lg font-bold font-mono text-neutral-900">
+                        ₹{settlingStaff.totalEarned.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div className="bg-white border border-emerald-200 rounded-lg p-3">
+                      <span className="text-[10px] uppercase font-bold text-emerald-700 tracking-wider block">
+                        Settled So Far
+                      </span>
+                      <span className="text-lg font-bold font-mono text-emerald-700">
+                        ₹{settlingStaff.totalPaid.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div className="bg-white border border-orange-300 rounded-lg p-3">
+                      <span className="text-[10px] uppercase font-bold text-[#FF8500] tracking-wider block">
+                        Pending Balance
+                      </span>
+                      <span className="text-lg font-bold font-mono text-purple-700">
+                        ₹{settlingStaff.pendingSettlement.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <p className="text-xs text-neutral-600">
-                  Staff Role: <strong>{settlingStaff.designation}</strong> ({settlingStaff.compensationModel})
-                </p>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                  Payment Method
-                </label>
-                <select
-                  value={settlementMethod}
-                  onChange={(e: any) => setSettlementMethod(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-xl focus:outline-none focus:border-[#FF8500]"
-                >
-                  <option value="BANK_TRANSFER">Direct Bank Transfer (NEFT / IMPS)</option>
-                  <option value="UPI">UPI Instant Payout</option>
-                  <option value="CASH">Cash Voucher</option>
-                  <option value="CHEQUE">Bank Cheque</option>
-                </select>
-              </div>
+                {settlementModalNotice && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>{settlementModalNotice}</span>
+                  </div>
+                )}
 
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                  Transaction Reference / UTR #
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. UTR-20261029-987654"
-                  value={settlementRef}
-                  onChange={(e) => setSettlementRef(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-xl focus:outline-none focus:border-[#FF8500]"
-                />
-              </div>
+                {settlementModalError && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span>{settlementModalError}</span>
+                  </div>
+                )}
 
-              <div>
-                <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                  Settlement Notes / Narration
-                </label>
-                <textarea
-                  rows={2}
-                  value={settlementNotes}
-                  onChange={(e) => setSettlementNotes(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-xl focus:outline-none focus:border-[#FF8500]"
-                />
-              </div>
+                {/* Workspace: Settle mode shows 2 columns (Form + History); History mode shows History only */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  {modalMode === 'settle' && (
+                    <div className="lg:col-span-7">
+                    {settlingStaff.pendingSettlement > 0 ? (
+                      <form onSubmit={handleExecuteSettlement} className="space-y-3.5 border border-neutral-200 rounded-xl p-4 bg-white">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                          <label className="text-xs font-bold text-neutral-800">
+                            Amount to Settle Now (₹)
+                          </label>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {[
+                              { label: '25%', factor: 0.25 },
+                              { label: '50%', factor: 0.5 },
+                              { label: '75%', factor: 0.75 },
+                              { label: 'Full Pending', factor: 1 },
+                            ].map((preset) => {
+                              const presetVal =
+                                preset.factor === 1
+                                  ? Number(settlingStaff.pendingSettlement.toFixed(2))
+                                  : Math.round(settlingStaff.pendingSettlement * preset.factor);
+                              const isSelected = Number(settlementAmount) === presetVal;
+                              return (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() => {
+                                    setSettlementAmount(String(presetVal));
+                                    setSettlementModalError(null);
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-[#FF8500] text-white border-[#FF8500]'
+                                      : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:bg-orange-50 hover:border-orange-300'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-neutral-100">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setSettlingStaff(null)}
-                  disabled={settlingSubmitting}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={settlingSubmitting || settlingStaff.pendingSettlement <= 0}
-                  className="flex items-center gap-1.5"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{settlingSubmitting ? 'Processing Payout...' : 'Confirm & Settle Payout'}</span>
-                </Button>
+                        <div className="relative">
+                          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-neutral-500">
+                            ₹
+                          </span>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            max={settlingStaff.pendingSettlement}
+                            value={settlementAmount}
+                            onChange={(e) => {
+                              setSettlementAmount(e.target.value);
+                              setSettlementModalError(null);
+                            }}
+                            placeholder={`Up to ${settlingStaff.pendingSettlement}`}
+                            className="w-full pl-8 pr-4 py-2.5 text-base font-mono font-bold text-black border border-neutral-300 rounded-xl focus:outline-none focus:border-[#FF8500]"
+                            required
+                          />
+                        </div>
+
+                        {/* Live Split Pending Preview */}
+                        <div
+                          className={`p-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                            !settlementAmount || !isValidAmount
+                              ? 'bg-red-50/70 border-red-200 text-red-700'
+                              : isSplitPayment
+                                ? 'bg-amber-50/80 border-amber-200 text-amber-900'
+                                : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                          }`}
+                        >
+                          {!settlementAmount || !isValidAmount ? (
+                            <span>
+                              Enter an amount between ₹0.01 and ₹{settlingStaff.pendingSettlement.toLocaleString('en-IN')}.
+                            </span>
+                          ) : isSplitPayment ? (
+                            <>
+                              <span className="font-semibold">
+                                Split Payout: Paying ₹{parsedInput.toLocaleString('en-IN')} now
+                              </span>
+                              <span className="font-mono font-bold">
+                                Remaining Pending: ₹{remainingAfter.toLocaleString('en-IN')}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="font-semibold">
+                                Full Settlement: Paying ₹{parsedInput.toLocaleString('en-IN')}
+                              </span>
+                              <span className="font-mono font-bold">Remaining Pending: ₹0</span>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                              Payment Method
+                            </label>
+                            <select
+                              value={settlementMethod}
+                              onChange={(e: any) => setSettlementMethod(e.target.value)}
+                              className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-xl focus:outline-none focus:border-[#FF8500]"
+                            >
+                              <option value="BANK_TRANSFER">Direct Bank Transfer (NEFT / IMPS)</option>
+                              <option value="UPI">UPI Instant Payout</option>
+                              <option value="CASH">Cash Voucher</option>
+                              <option value="CHEQUE">Bank Cheque</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                              Transaction Reference / UTR #
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="e.g. UTR-20261029-987654"
+                              value={settlementRef}
+                              onChange={(e) => setSettlementRef(e.target.value)}
+                              className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-xl focus:outline-none focus:border-[#FF8500]"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                            Settlement Notes / Narration
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={settlementNotes}
+                            onChange={(e) => setSettlementNotes(e.target.value)}
+                            className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-xl focus:outline-none focus:border-[#FF8500]"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setSettlingStaff(null)}
+                            disabled={settlingSubmitting}
+                          >
+                            Close
+                          </Button>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="sm"
+                            disabled={settlingSubmitting || loadingModalCycle || !isValidAmount}
+                            className="flex items-center gap-1.5"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {settlingSubmitting
+                                ? 'Processing Payout...'
+                                : isSplitPayment
+                                  ? `Confirm Split Payout (₹${parsedInput.toLocaleString('en-IN')})`
+                                  : 'Confirm & Settle Payout'}
+                            </span>
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-3 text-xs text-emerald-800">
+                        <div className="flex items-start gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-bold">No Pending Balance for {modalMonth === 'ALL' ? 'All Time' : formatCycleNote(modalMonth)}</p>
+                            <p className="text-emerald-700 mt-0.5">
+                              Switch the monthly cycle selector above to inspect or settle another cycle, or review all disbursements in Settlement History.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex justify-end">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setSettlingStaff(null)}
+                          >
+                            Close
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    </div>
+                  )}
+
+                  {/* Staff Payout / Split Settlement History */}
+                  <div
+                    className={`${
+                      modalMode === 'history' ? 'lg:col-span-12' : 'lg:col-span-5'
+                    } border border-neutral-200 rounded-xl overflow-hidden bg-neutral-50/40`}
+                  >
+                    <div className="px-3.5 py-2.5 bg-neutral-50 border-b border-neutral-200 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-[#FF8500]" />
+                        <h4 className="text-xs font-bold text-neutral-900">
+                          Settlement History ({staffModalHistory.length})
+                        </h4>
+                      </div>
+                      <span className="text-[11px] font-mono font-bold text-emerald-700">
+                        Paid: ₹{totalHistoryPaid.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+
+                    {loadingModalHistory && staffModalHistory.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-neutral-500">
+                        Loading settlement history...
+                      </div>
+                    ) : staffModalHistory.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-neutral-400">
+                        No previous payouts recorded for {settlingStaff.name} yet.
+                      </div>
+                    ) : (
+                      <div className="max-h-[420px] overflow-y-auto divide-y divide-neutral-200/80 bg-white">
+                        {staffModalHistory.map((p) => (
+                          <div
+                            key={p.id}
+                            className="px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-xs hover:bg-neutral-50/70"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-bold text-neutral-900">
+                                  {p.payoutNumber}
+                                </span>
+                                <Badge
+                                  variant={
+                                    p.status === 'PAID'
+                                      ? 'success'
+                                      : p.status === 'CANCELLED'
+                                        ? 'outline'
+                                        : 'warning'
+                                  }
+                                  className="text-[10px]"
+                                >
+                                  {p.status}
+                                </Badge>
+                              </div>
+                              <div className="text-[11px] text-neutral-500 font-mono">
+                                {formatDateTime12h(p.paidAt || p.approvedAt)}
+                              </div>
+                              <div className="text-[11px] text-neutral-600 flex flex-wrap items-center gap-x-2">
+                                <span className="font-semibold">{p.paymentMethod}</span>
+                                {p.reference && (
+                                  <span className="font-mono text-neutral-500 break-all">
+                                    Ref: {p.reference}
+                                  </span>
+                                )}
+                              </div>
+                              {p.notes && (
+                                <p className="text-[11px] text-neutral-500 line-clamp-2" title={p.notes}>
+                                  {p.notes}
+                                </p>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="font-mono font-bold text-sm text-emerald-700">
+                                ₹{p.totalAmount.toLocaleString('en-IN')}
+                              </div>
+                              {p.paidBy && (
+                                <div className="text-[10px] text-neutral-400">by {p.paidBy}</div>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {modalMode === 'history' && (
+                  <div className="flex items-center justify-end pt-2 border-t border-neutral-100">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSettlingStaff(null)}
+                    >
+                      Close
+                    </Button>
+                  </div>
+                )}
               </div>
-            </form>
-          )}
+            );
+          })()}
         </Modal>
       </div>
     </ResponsivePageContainer>

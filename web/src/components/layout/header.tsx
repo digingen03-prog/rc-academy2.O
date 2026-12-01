@@ -6,7 +6,6 @@ import {
   LuBell,
   LuUser,
   LuLogOut,
-  LuGraduationCap
 } from '@/components/icons';
 import { ApiClient } from '@/lib/api/api-client';
 import { useAuthUser } from '@/lib/auth/use-role';
@@ -44,9 +43,11 @@ export function Header({ title, subtitle, children }: HeaderProps) {
       {/* Left: Mobile Brand Emblem + Title Hierarchy */}
       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
         {/* Mobile-Only Academy Badge */}
-        <div className="md:hidden w-8 h-8 rounded-lg bg-[#FF8500] flex items-center justify-center text-white shadow-xs shrink-0">
-          <LuGraduationCap className="w-4 h-4" />
-        </div>
+        <img
+          src="/logo.png"
+          alt="RC Academy Logo"
+          className="md:hidden w-8 h-8 rounded-lg object-contain shrink-0"
+        />
 
         <div className="min-w-0">
           <h1 className="text-sm sm:text-lg md:text-xl font-bold text-black tracking-tight leading-tight truncate">

@@ -334,5 +334,42 @@ describe('StaffSettlementHelper Unit Tests', () => {
     });
     expect(singleRes.academyShareAmount.toNumber()).toBe(1300); // ~72.2% margin
   });
+
+  // T12: Arbitrary non-rounded fixed amounts (112, 66, 255) & PERCENTAGE tiers
+  it('T12: supports arbitrary fixed rupee amounts (112, 66, 255) and percentage tier calculations', () => {
+    const customAndPctRule: CompensationRule = {
+      mode: 'STUDENT_TIER_BASED',
+      config: {
+        allSubjects: { type: 'FIXED_AMOUNT', value: 112 },
+        twoSubjects: { type: 'FIXED_AMOUNT', value: 255 },
+        singleSubject: { type: 'PERCENTAGE', value: 66 },
+      },
+    };
+
+    const allRes = calculateStaffSettlement({
+      compensationRule: customAndPctRule,
+      studentTier: 'ALL',
+      studentFee: new Decimal(5000),
+      collectedAmount: new Decimal(5000),
+    });
+    expect(allRes.staffPoolAmount.toNumber()).toBe(112);
+
+    const twoRes = calculateStaffSettlement({
+      compensationRule: customAndPctRule,
+      studentTier: 'TWO_SUBJECTS',
+      studentFee: new Decimal(3500),
+      collectedAmount: new Decimal(3500),
+    });
+    expect(twoRes.staffPoolAmount.toNumber()).toBe(255);
+
+    const singleRes = calculateStaffSettlement({
+      compensationRule: customAndPctRule,
+      studentTier: 'SINGLE',
+      studentFee: new Decimal(1000),
+      collectedAmount: new Decimal(1000),
+    });
+    expect(singleRes.staffPoolAmount.toNumber()).toBe(660);
+    expect(singleRes.ruleApplied).toBe('PERCENTAGE_SINGLE_66.0%');
+  });
 });
 

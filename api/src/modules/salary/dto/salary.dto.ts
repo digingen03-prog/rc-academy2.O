@@ -52,6 +52,18 @@ export class CreatePayoutDto {
   notes?: string;
 }
 
+export class DirectSettleStaffDto extends CreatePayoutDto {
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @IsOptional()
+  @Type(() => Number)
+  amount?: number;
+
+  @IsString()
+  @IsOptional()
+  month?: string;
+}
+
 export class ProcessPayoutDto {
   @IsString()
   @IsIn(['APPROVE', 'PAY', 'CANCEL'])

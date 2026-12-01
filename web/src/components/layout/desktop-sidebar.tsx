@@ -3,7 +3,6 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LuGraduationCap } from '@/components/icons';
 import { ALL_NAV_ITEMS } from './nav-items';
 import { useAuthUser } from '@/lib/auth/use-role';
 
@@ -21,13 +20,17 @@ export function DesktopSidebar() {
   return (
     <aside className="hidden md:flex w-[260px] shrink-0 bg-white border-r border-neutral-200 flex-col h-screen sticky top-0 left-0 z-sidebar select-none overflow-hidden">
       {/* Brand Header */}
-      <div className="h-[70px] px-6 flex items-center justify-between border-b border-neutral-200 shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[#FF8500] flex items-center justify-center text-white shadow-subtle shrink-0">
-            <LuGraduationCap className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="font-bold text-sm tracking-tight text-black leading-none">RC Academy</h1>
+      <div className="h-[70px] px-5 flex items-center justify-between border-b border-neutral-200 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <img
+            src="/logo.png"
+            alt="RC Academy Logo"
+            className="w-10 h-10 rounded-lg object-contain shrink-0"
+          />
+          <div className="min-w-0">
+            <h1 className="font-bold text-sm tracking-tight text-black leading-none truncate">
+              RC Academy
+            </h1>
             <span className="text-[10px] text-[#CC6B00] font-semibold tracking-wider uppercase mt-0.5 block">
               Version 2.0
             </span>
