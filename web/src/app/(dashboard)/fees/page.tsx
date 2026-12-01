@@ -868,6 +868,16 @@ export default function FeesPage() {
   }, []);
 
   useEffect(() => {
+    const handleAiFeeUpdated = () => {
+      void reloadAll();
+    };
+    window.addEventListener('rca:fee-payment-updated', handleAiFeeUpdated);
+    return () => {
+      window.removeEventListener('rca:fee-payment-updated', handleAiFeeUpdated);
+    };
+  }, [filterBillingCycle, selectedSettlementMonth]);
+
+  useEffect(() => {
     if (activeTab === 'accounts') {
       fetchStudentAccounts(filterBillingCycle);
       fetchDashboardData(filterBillingCycle);

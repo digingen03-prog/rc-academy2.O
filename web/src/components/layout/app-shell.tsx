@@ -3,6 +3,7 @@
 import React from 'react';
 import { DesktopSidebar } from './desktop-sidebar';
 import { MobileBottomNavigation } from './mobile-bottom-nav';
+import { FloatingAiAssistant } from '@/components/ai/floating-ai-assistant';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -21,6 +22,9 @@ export function AppShell({ children }: AppShellProps) {
 
       {/* Native-App Mobile Bottom Navigation Bar (Hidden on desktop) */}
       <MobileBottomNavigation />
+
+      {/* Floating AI Assistant (Admin & Super Admin only) */}
+      <FloatingAiAssistant />
     </div>
   );
 }
