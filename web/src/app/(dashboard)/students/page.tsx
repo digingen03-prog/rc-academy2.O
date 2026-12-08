@@ -251,6 +251,20 @@ export default function StudentsPage() {
   });
   const [addingEnrollment, setAddingEnrollment] = useState(false);
   const [endingEnrollmentId, setEndingEnrollmentId] = useState<string | null>(null);
+  const [editingEnrollmentId, setEditingEnrollmentId] = useState<string | null>(null);
+  const [editEnrollmentForm, setEditEnrollmentForm] = useState<{
+    courseId: string;
+    batchId: string;
+    subjectId: string;
+    startDate: string;
+  }>({
+    courseId: '',
+    batchId: '',
+    subjectId: '',
+    startDate: '',
+  });
+  const [savingEnrollment, setSavingEnrollment] = useState(false);
+  const [enrollmentEditError, setEnrollmentEditError] = useState<string | null>(null);
 
   // Single View Tab & Edit State
   const [singleViewTab, setSingleViewTab] = useState<'details' | 'edit' | 'enrollments'>('details');
@@ -892,6 +906,8 @@ export default function StudentsPage() {
     setEditModalError(null);
     setEditModalSuccess(null);
     setNewEnrollment({ courseId: '', batchId: '', subjectId: '' });
+    setEditingEnrollmentId(null);
+    setEnrollmentEditError(null);
 
     const initialGuardians = extractGuardians(student.guardians);
     setEditForm({
@@ -1033,6 +1049,65 @@ export default function StudentsPage() {
       setErrorMsg(err.message || 'Failed to add enrollment');
     } finally {
       setAddingEnrollment(false);
+    }
+  };
+
+  const handleStartEditEnrollment = (en: any) => {
+    const resolvedCourseId =
+      en.courseId || en.batch?.classId || en.batch?.class?.id || '';
+    const resolvedBatchId = en.batchId || en.batch?.id || '';
+    const resolvedSubjectId = en.subjectId || en.subject?.id || '';
+    const rawDate = en.startDate || en.enrolledAt || '';
+    const dateVal = rawDate ? new Date(rawDate).toISOString().split('T')[0] : '';
+
+    setEditingEnrollmentId(en.id);
+    setEnrollmentEditError(null);
+    setEditEnrollmentForm({
+      courseId: resolvedCourseId,
+      batchId: resolvedBatchId,
+      subjectId: resolvedSubjectId,
+      startDate: dateVal,
+    });
+  };
+
+  const handleCancelEditEnrollment = () => {
+    setEditingEnrollmentId(null);
+    setEnrollmentEditError(null);
+  };
+
+  const handleSaveEditEnrollment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudentForEnrollments || !editingEnrollmentId || !editEnrollmentForm.batchId) {
+      return;
+    }
+
+    try {
+      setSavingEnrollment(true);
+      setEnrollmentEditError(null);
+      setErrorMsg(null);
+      await ApiClient.fetch(
+        `/students/${selectedStudentForEnrollments.id}/enrollments/${editingEnrollmentId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            courseId: editEnrollmentForm.courseId || undefined,
+            batchId: editEnrollmentForm.batchId,
+            subjectId: editEnrollmentForm.subjectId || '',
+            startDate: editEnrollmentForm.startDate || undefined,
+          }),
+        },
+      );
+      setSuccessMsg('Active enrollment updated successfully');
+      setEditingEnrollmentId(null);
+      const data = await ApiClient.fetch<any>(
+        `/students/${selectedStudentForEnrollments.id}/enrollments`,
+      );
+      setEnrollmentsData(data);
+      await loadData();
+    } catch (err: any) {
+      setEnrollmentEditError(err.message || 'Failed to update enrollment');
+    } finally {
+      setSavingEnrollment(false);
     }
   };
 
@@ -5561,6 +5636,160 @@ export default function StudentsPage() {
                               const subjectName = en.subjectName || en.subject?.name || null;
                               const subjectCode = en.subjectCode || en.subject?.code || null;
                               const courseCategory = en.courseCategory || en.batch?.class?.category || 'ACADEMIC';
+                              const isEditingThis = editingEnrollmentId === en.id;
+
+                              if (isEditingThis) {
+                                return (
+                                  <form
+                                    key={en.id}
+                                    onSubmit={handleSaveEditEnrollment}
+                                    className="p-3.5 bg-orange-50/50 border border-[#FF8500]/50 rounded-xl space-y-3"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-xs font-bold text-neutral-900 flex items-center gap-1.5">
+                                        <Edit2 className="w-3.5 h-3.5 text-[#FF8500]" />
+                                        Edit Active Enrollment
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={handleCancelEditEnrollment}
+                                        className="text-xs text-neutral-500 hover:text-black flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                        Cancel
+                                      </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                                          Course / Standard *
+                                        </label>
+                                        <select
+                                          required
+                                          value={editEnrollmentForm.courseId}
+                                          onChange={(e) =>
+                                            setEditEnrollmentForm((prev) => ({
+                                              ...prev,
+                                              courseId: e.target.value,
+                                              batchId: '',
+                                              subjectId: '',
+                                            }))
+                                          }
+                                          className="w-full px-2.5 py-2 text-xs bg-white border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500]"
+                                        >
+                                          <option value="">Select course...</option>
+                                          {courses.map((c) => (
+                                            <option key={c.id} value={c.id}>
+                                              {c.name} ({c.code})
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                                          Subject (Optional)
+                                        </label>
+                                        <select
+                                          value={editEnrollmentForm.subjectId}
+                                          disabled={!editEnrollmentForm.courseId}
+                                          onChange={(e) =>
+                                            setEditEnrollmentForm((prev) => ({
+                                              ...prev,
+                                              subjectId: e.target.value,
+                                            }))
+                                          }
+                                          className="w-full px-2.5 py-2 text-xs bg-white border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
+                                        >
+                                          <option value="">All Standard Subjects</option>
+                                          {courses
+                                            .find((c) => c.id === editEnrollmentForm.courseId)
+                                            ?.subjects?.map((sub) => (
+                                              <option key={sub.id} value={sub.id}>
+                                                {sub.name} ({sub.code})
+                                              </option>
+                                            ))}
+                                        </select>
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                                          Cohort Batch *
+                                        </label>
+                                        <select
+                                          required
+                                          value={editEnrollmentForm.batchId}
+                                          disabled={!editEnrollmentForm.courseId}
+                                          onChange={(e) =>
+                                            setEditEnrollmentForm((prev) => ({
+                                              ...prev,
+                                              batchId: e.target.value,
+                                            }))
+                                          }
+                                          className="w-full px-2.5 py-2 text-xs bg-white border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
+                                        >
+                                          <option value="">
+                                            {editEnrollmentForm.courseId
+                                              ? 'Select batch...'
+                                              : 'Select course first'}
+                                          </option>
+                                          {courses
+                                            .find((c) => c.id === editEnrollmentForm.courseId)
+                                            ?.batches?.map((b) => (
+                                              <option key={b.id} value={b.id}>
+                                                {b.name} {b.code ? `(${b.code})` : ''}
+                                              </option>
+                                            ))}
+                                        </select>
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                                          Enrolled Date
+                                        </label>
+                                        <input
+                                          type="date"
+                                          value={editEnrollmentForm.startDate}
+                                          onChange={(e) =>
+                                            setEditEnrollmentForm((prev) => ({
+                                              ...prev,
+                                              startDate: e.target.value,
+                                            }))
+                                          }
+                                          className="w-full px-2.5 py-2 text-xs bg-white border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500]"
+                                        />
+                                      </div>
+                                    </div>
+
+                                    {enrollmentEditError && (
+                                      <div className="p-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center gap-1.5">
+                                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                        <span>{enrollmentEditError}</span>
+                                      </div>
+                                    )}
+
+                                    <div className="flex items-center justify-end gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={handleCancelEditEnrollment}
+                                        disabled={savingEnrollment}
+                                        className="px-3 py-1.5 text-xs font-semibold text-neutral-700 bg-white border border-neutral-300 hover:bg-neutral-50 rounded-lg cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="submit"
+                                        disabled={savingEnrollment || !editEnrollmentForm.batchId}
+                                        className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#FF8500] hover:bg-[#E67700] rounded-lg flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        <Save className="w-3.5 h-3.5" />
+                                        <span>{savingEnrollment ? 'Saving...' : 'Save Changes'}</span>
+                                      </button>
+                                    </div>
+                                  </form>
+                                );
+                              }
 
                               return (
                                 <div
@@ -5623,14 +5852,25 @@ export default function StudentsPage() {
                                   </div>
 
                                     {isPrivileged && (
-                                      <button
-                                        type="button"
-                                        disabled={endingEnrollmentId === en.id}
-                                        onClick={() => handleEndEnrollment(en.id)}
-                                        className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold rounded-lg border border-rose-200 transition disabled:opacity-50 shrink-0 self-start sm:self-center cursor-pointer"
-                                      >
-                                        {endingEnrollmentId === en.id ? 'Ending...' : 'End Enrollment'}
-                                      </button>
+                                      <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                                        <button
+                                          type="button"
+                                          disabled={endingEnrollmentId === en.id}
+                                          onClick={() => handleStartEditEnrollment(en)}
+                                          className="px-3 py-1.5 bg-neutral-50 hover:bg-orange-50 text-neutral-800 hover:text-[#CC6B00] text-xs font-semibold rounded-lg border border-neutral-200 hover:border-orange-300 transition flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                        >
+                                          <Edit2 className="w-3.5 h-3.5" />
+                                          <span>Edit</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={endingEnrollmentId === en.id}
+                                          onClick={() => handleEndEnrollment(en.id)}
+                                          className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold rounded-lg border border-rose-200 transition disabled:opacity-50 cursor-pointer"
+                                        >
+                                          {endingEnrollmentId === en.id ? 'Ending...' : 'End Enrollment'}
+                                        </button>
+                                      </div>
                                     )}
                                 </div>
                               );

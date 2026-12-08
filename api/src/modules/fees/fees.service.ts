@@ -2417,11 +2417,9 @@ export class FeesService {
       }
     }
 
-    let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'OVERDUE' = 'UNPAID';
+    let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' = 'UNPAID';
     if (consolidatedBalance.lte(0) && consolidatedBilled.gt(0)) {
       overallStatus = 'PAID';
-    } else if (hasOverdue) {
-      overallStatus = 'OVERDUE';
     } else if (consolidatedPaid.gt(0)) {
       overallStatus = 'PARTIAL';
     }
@@ -2851,11 +2849,9 @@ export class FeesService {
         }
       }
 
-      let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'OVERDUE' = 'UNPAID';
+      let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' = 'UNPAID';
       if (balance.lte(0) && billed.gt(0)) {
         overallStatus = 'PAID';
-      } else if (hasOverdue) {
-        overallStatus = 'OVERDUE';
       } else if (paid.gt(0)) {
         overallStatus = 'PARTIAL';
       }
@@ -2899,8 +2895,11 @@ export class FeesService {
       };
     });
 
-    const filteredItems = query.status ? items.filter((i) => i.overallStatus === query.status) : items;
-    const finalTotal = query.status ? filteredItems.length : totalStudentsInDb;
+    const normalizedStatus = query.status === 'OVERDUE' ? 'UNPAID' : query.status;
+    const filteredItems = normalizedStatus
+      ? items.filter((i) => i.overallStatus === normalizedStatus)
+      : items;
+    const finalTotal = normalizedStatus ? filteredItems.length : totalStudentsInDb;
 
     let paginatedItems = filteredItems;
     if (!shouldPaginateInDb && hasExplicitPage && limit !== undefined && skip !== undefined) {

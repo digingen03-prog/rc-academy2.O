@@ -273,6 +273,24 @@ export class EnrollStudentDto {
   allowMultipleInCourse?: boolean;
 }
 
+export class UpdateEnrollmentDto {
+  @IsString()
+  @IsOptional()
+  courseId?: string;
+
+  @IsString()
+  @IsNotEmpty({ message: 'Cohort batch is required' })
+  batchId!: string;
+
+  @IsOptional()
+  @IsString()
+  subjectId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  startDate?: string;
+}
+
 export class RecordAdvanceDto {
   @IsNotEmpty({ message: 'Advance amount is required' })
   @Type(() => Number)

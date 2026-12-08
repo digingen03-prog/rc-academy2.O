@@ -16,6 +16,7 @@ import {
   CreateStudentDto,
   UpdateStudentDto,
   EnrollStudentDto,
+  UpdateEnrollmentDto,
   RecordAdvanceDto,
   AllocateAdvanceDto,
   BulkValidateDto,
@@ -143,6 +144,17 @@ export class StudentsController {
   )
   async getEnrollments(@Param('id') id: string, @CurrentUser() user: any) {
     return this.studentsService.getStudentEnrollments(id, user);
+  }
+
+  @Patch(':id/enrollments/:enrollmentId')
+  @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN)
+  async updateEnrollment(
+    @Param('id') id: string,
+    @Param('enrollmentId') enrollmentId: string,
+    @Body() dto: UpdateEnrollmentDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.studentsService.updateEnrollment(id, enrollmentId, dto, actorId);
   }
 
   @Delete(':id/enrollments/:enrollmentId')

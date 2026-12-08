@@ -57,7 +57,7 @@ export interface StudentAccountSummary {
   consolidatedPaid: number;
   consolidatedBalance: number;
   consolidatedDiscounts: number;
-  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'OVERDUE';
+  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID';
 }
 
 export interface CourseFeeDetail {
@@ -155,7 +155,7 @@ export interface StudentDetailedAccount {
     consolidatedNetPayable: number;
     consolidatedPaid: number;
     consolidatedBalance: number;
-    overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'OVERDUE';
+    overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID';
   };
 }
 

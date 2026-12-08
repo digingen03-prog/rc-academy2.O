@@ -161,7 +161,7 @@ export default function FeesPage() {
   const [reminderPhone, setReminderPhone] = useState('');
   const [reminderMessage, setReminderMessage] = useState('');
   const [reminderCopied, setReminderCopied] = useState(false);
-  const [reminderTone, setReminderTone] = useState<'GENTLE' | 'OVERDUE' | 'DETAILED'>('GENTLE');
+  const [reminderTone, setReminderTone] = useState<'GENTLE' | 'URGENT' | 'DETAILED'>('GENTLE');
 
   // Form States - Course Fee Config
   const [editingConfigId, setEditingConfigId] = useState<string | null>(null);
@@ -910,7 +910,7 @@ export default function FeesPage() {
   // ----------------------------------------------------
   const generatePaymentReminderText = (
     student: StudentAccountSummary,
-    tone: 'GENTLE' | 'OVERDUE' | 'DETAILED' = 'GENTLE'
+    tone: 'GENTLE' | 'URGENT' | 'DETAILED' = 'GENTLE'
   ) => {
     const courseNames =
       student.enrolledCourses && student.enrolledCourses.length > 0
@@ -922,17 +922,19 @@ export default function FeesPage() {
     const balanceFormatted = `₹${student.consolidatedBalance.toLocaleString()}`;
     const billedFormatted = `₹${student.consolidatedBilled.toLocaleString()}`;
     const paidFormatted = `₹${student.consolidatedPaid.toLocaleString()}`;
+    const normalizedStatus =
+      (student.overallStatus as string) === 'OVERDUE' ? 'UNPAID' : student.overallStatus;
 
-    if (tone === 'OVERDUE') {
-      return `⚠️ *URGENT FEE PAYMENT REMINDER – RC ACADEMY*\n\nDear Parent / Guardian of *${student.name}* (${student.studentCode}),\n\nThis is an urgent notice that tuition fees of *${balanceFormatted}* for *${courseNames}* are currently *OVERDUE*.\n\n📌 *Account Summary:*\n• Student: *${student.name}* (Adm: ${student.admissionNumber})\n• Pending Balance: *${balanceFormatted}*\n• Status: *OVERDUE*\n\nKindly clear the pending dues immediately to ensure uninterrupted class attendance and exam privileges.\n\n💳 *Payment Modes:*\n• Academy Counter: Cash, Card, or Cheque\n• Online UPI: rcacademy@upi\n\n_If already paid in the last 24 hours, kindly ignore this message and share the transaction slip._\n\nFor assistance: +91 98765 43210\n*RC Academy Accounts Office*`;
+    if (tone === 'URGENT') {
+      return `⚠️ *URGENT FEE PAYMENT REMINDER – RC ACADEMY*\n\nDear Parent / Guardian of *${student.name}* (${student.studentCode}),\n\nThis is an urgent notice that tuition fees of *${balanceFormatted}* for *${courseNames}* are currently *UNPAID*.\n\n📌 *Account Summary:*\n• Student: *${student.name}* (Adm: ${student.admissionNumber})\n• Pending Balance: *${balanceFormatted}*\n• Status: *UNPAID*\n\nKindly clear the pending dues immediately to ensure uninterrupted class attendance and exam privileges.\n\n💳 *Payment Modes:*\n• Academy Counter: Cash, Card, or Cheque\n• Online UPI: rcacademy@upi\n\n_If already paid in the last 24 hours, kindly ignore this message and share the transaction slip._\n\nFor assistance: +91 98765 43210\n*RC Academy Accounts Office*`;
     }
 
     if (tone === 'DETAILED') {
-      return `*RC ACADEMY – DETAILED FEE STATEMENT & REMINDER*\n\nDear Parent / Guardian,\n\nPlease find the fee status summary for *${student.name}* (${student.studentCode}):\n\n📚 *Enrolled Course(s):* ${courseNames}\n💵 *Total Billed:* ${billedFormatted}\n✅ *Paid to Date:* ${paidFormatted}\n🔴 *Outstanding Balance:* *${balanceFormatted}*\n📌 *Account Status:* ${student.overallStatus}\n\nKindly arrange to clear the balance amount at your earliest convenience.\n\n💳 *Payment Methods:*\n• Academy Front Desk: Cash / Cheque / POS Card\n• UPI ID: rcacademy@upi\n\n_Please disregard this reminder if payment has already been completed._\n\n*RC Academy Administration*`;
+      return `*RC ACADEMY – DETAILED FEE STATEMENT & REMINDER*\n\nDear Parent / Guardian,\n\nPlease find the fee status summary for *${student.name}* (${student.studentCode}):\n\n📚 *Enrolled Course(s):* ${courseNames}\n💵 *Total Billed:* ${billedFormatted}\n✅ *Paid to Date:* ${paidFormatted}\n🔴 *Outstanding Balance:* *${balanceFormatted}*\n📌 *Account Status:* ${normalizedStatus}\n\nKindly arrange to clear the balance amount at your earliest convenience.\n\n💳 *Payment Methods:*\n• Academy Front Desk: Cash / Cheque / POS Card\n• UPI ID: rcacademy@upi\n\n_Please disregard this reminder if payment has already been completed._\n\n*RC Academy Administration*`;
     }
 
     // Default: GENTLE
-    return `*RC ACADEMY – FEE PAYMENT REMINDER*\n\nDear Parent / Guardian of *${student.name}* (${student.studentCode}),\n\nGreetings from RC Academy! 🌟\n\nThis is a friendly reminder regarding the pending tuition fee for *${courseNames}*.\n\n💰 *Outstanding Balance:* *${balanceFormatted}*\n📌 *Status:* ${student.overallStatus}\n\nKindly arrange to clear the outstanding dues at your earliest convenience.\n\n💳 *Payment Options:*\n• Pay at Academy Desk (Cash / Cheque / Card)\n• UPI: rcacademy@upi\n\n_If you have already processed the payment, please disregard this message._\n\nThank you for your cooperation!\n\nWarm regards,\n*Accounts Department*\n*RC Academy*`;
+    return `*RC ACADEMY – FEE PAYMENT REMINDER*\n\nDear Parent / Guardian of *${student.name}* (${student.studentCode}),\n\nGreetings from RC Academy! 🌟\n\nThis is a friendly reminder regarding the pending tuition fee for *${courseNames}*.\n\n💰 *Outstanding Balance:* *${balanceFormatted}*\n📌 *Status:* ${normalizedStatus}\n\nKindly arrange to clear the outstanding dues at your earliest convenience.\n\n💳 *Payment Options:*\n• Pay at Academy Desk (Cash / Cheque / Card)\n• UPI: rcacademy@upi\n\n_If you have already processed the payment, please disregard this message._\n\nThank you for your cooperation!\n\nWarm regards,\n*Accounts Department*\n*RC Academy*`;
   };
 
   const handleOpenReminderModal = (account: StudentAccountSummary) => {
@@ -945,7 +947,7 @@ export default function FeesPage() {
     setShowReminderModal(true);
   };
 
-  const handleToneChange = (tone: 'GENTLE' | 'OVERDUE' | 'DETAILED') => {
+  const handleToneChange = (tone: 'GENTLE' | 'URGENT' | 'DETAILED') => {
     setReminderTone(tone);
     if (reminderStudent) {
       const msg = generatePaymentReminderText(reminderStudent, tone);
@@ -2507,7 +2509,9 @@ export default function FeesPage() {
       }
 
       if (filterStatus) {
-        if (account.overallStatus !== filterStatus) return false;
+        const effectiveStatus =
+          (account.overallStatus as string) === 'OVERDUE' ? 'UNPAID' : account.overallStatus;
+        if (effectiveStatus !== filterStatus) return false;
       }
 
       return true;
@@ -2718,23 +2722,35 @@ export default function FeesPage() {
                 </div>
               </div>
 
-              {/* Metric 4: Overdue Tuition */}
-              <div className="px-3 sm:px-4 py-1 flex items-center justify-between">
-                <div>
-                  <div className="text-[11px] uppercase font-bold tracking-wider text-neutral-500">
-                    Overdue Tuition
+              {/* Metric 4: Unpaid Accounts */}
+              {(() => {
+                const unpaidAccounts = studentAccounts.filter((s) => {
+                  const eff = (s.overallStatus as string) === 'OVERDUE' ? 'UNPAID' : s.overallStatus;
+                  return eff === 'UNPAID' && s.consolidatedBalance > 0;
+                });
+                const unpaidAmount = unpaidAccounts.reduce(
+                  (sum, s) => sum + Number(s.consolidatedBalance || 0),
+                  0,
+                );
+                return (
+                  <div className="px-3 sm:px-4 py-1 flex items-center justify-between">
+                    <div>
+                      <div className="text-[11px] uppercase font-bold tracking-wider text-neutral-500">
+                        Unpaid Tuition
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-rose-600 mt-0.5">
+                        ₹{unpaidAmount.toLocaleString()}
+                      </div>
+                      <div className="text-[11px] text-neutral-500 mt-0.5">
+                        {unpaidAccounts.length} unpaid student{unpaidAccounts.length === 1 ? '' : 's'}
+                      </div>
+                    </div>
+                    <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                      <AlertCircle className="w-4 h-4" />
+                    </div>
                   </div>
-                  <div className="text-xl sm:text-2xl font-bold font-mono text-rose-600 mt-0.5">
-                    ₹{(dashboardKpis?.overdueAmount || 0).toLocaleString()}
-                  </div>
-                  <div className="text-[11px] text-neutral-500 mt-0.5">
-                    {dashboardKpis?.overdueInvoicesCount || 0} past due date
-                  </div>
-                </div>
-                <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                  <AlertCircle className="w-4 h-4" />
-                </div>
-              </div>
+                );
+              })()}
             </div>
 
             {/* Course-Wise Collection & Outstanding Breakdown (Single-View Table with Fixed Header & Totals Footer) */}
@@ -3061,7 +3077,6 @@ export default function FeesPage() {
                   <option value="PAID">Fully Paid</option>
                   <option value="PARTIAL">Partially Paid</option>
                   <option value="UNPAID">Unpaid</option>
-                  <option value="OVERDUE">Overdue</option>
                 </select>
 
                 {/* Reset Filters Button */}
@@ -3166,19 +3181,25 @@ export default function FeesPage() {
                           </td>
 
                           <td className="py-3.5 px-4 text-center">
-                            <Badge
-                              variant={
-                                account.overallStatus === 'PAID'
-                                  ? 'success'
-                                  : account.overallStatus === 'OVERDUE'
-                                  ? 'error'
-                                  : account.overallStatus === 'PARTIAL'
-                                  ? 'warning'
-                                  : 'neutral'
-                              }
-                            >
-                              {account.overallStatus}
-                            </Badge>
+                            {(() => {
+                              const displayStatus =
+                                (account.overallStatus as string) === 'OVERDUE'
+                                  ? 'UNPAID'
+                                  : account.overallStatus;
+                              return (
+                                <Badge
+                                  variant={
+                                    displayStatus === 'PAID'
+                                      ? 'success'
+                                      : displayStatus === 'PARTIAL'
+                                      ? 'warning'
+                                      : 'error'
+                                  }
+                                >
+                                  {displayStatus}
+                                </Badge>
+                              );
+                            })()}
                           </td>
 
                           <td className="py-3.5 px-4 text-right">
@@ -3196,7 +3217,7 @@ export default function FeesPage() {
                                 </Button>
                               )}
 
-                              {(account.consolidatedBalance > 0 || account.overallStatus === 'UNPAID' || account.overallStatus === 'OVERDUE') && (
+                              {(account.consolidatedBalance > 0 || account.overallStatus === 'UNPAID' || (account.overallStatus as string) === 'OVERDUE') && (
                                 <Button
                                   size="sm"
                                   variant="outline"
@@ -5161,7 +5182,9 @@ export default function FeesPage() {
                                                           : 'bg-rose-100 text-rose-800'
                                                       }`}
                                                     >
-                                                      {st.overallStatus}
+                                                      {(st.overallStatus as string) === 'OVERDUE'
+                                                        ? 'UNPAID'
+                                                        : st.overallStatus}
                                                     </span>
                                                   </td>
                                                   <td className="py-2 px-3 text-right font-mono font-bold text-emerald-600">
@@ -5848,17 +5871,25 @@ export default function FeesPage() {
                     ₹{reminderStudent.consolidatedBalance.toLocaleString()}
                   </span>
                   <div className="mt-0.5">
-                    <Badge
-                      variant={
-                        reminderStudent.overallStatus === 'OVERDUE'
-                          ? 'error'
-                          : reminderStudent.overallStatus === 'UNPAID'
-                          ? 'neutral'
-                          : 'warning'
-                      }
-                    >
-                      {reminderStudent.overallStatus}
-                    </Badge>
+                    {(() => {
+                      const remStatus =
+                        (reminderStudent.overallStatus as string) === 'OVERDUE'
+                          ? 'UNPAID'
+                          : reminderStudent.overallStatus;
+                      return (
+                        <Badge
+                          variant={
+                            remStatus === 'UNPAID'
+                              ? 'error'
+                              : remStatus === 'PAID'
+                              ? 'success'
+                              : 'warning'
+                          }
+                        >
+                          {remStatus}
+                        </Badge>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -5902,14 +5933,14 @@ export default function FeesPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleToneChange('OVERDUE')}
+                      onClick={() => handleToneChange('URGENT')}
                       className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${
-                        reminderTone === 'OVERDUE'
+                        reminderTone === 'URGENT'
                           ? 'bg-red-500 text-white shadow-xs'
                           : 'text-neutral-600 hover:text-black'
                       }`}
                     >
-                      Urgent Overdue
+                      Urgent Unpaid
                     </button>
                     <button
                       type="button"

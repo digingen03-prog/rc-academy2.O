@@ -44,7 +44,7 @@ interface StudentAccountSummary {
   consolidatedBilled: number;
   consolidatedPaid: number;
   consolidatedBalance: number;
-  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'OVERDUE';
+  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID';
 }
 
 interface CourseFeeObligation {
@@ -582,17 +582,23 @@ export function FloatingAiAssistant() {
                 ? `Due ₹${s.consolidatedBalance.toLocaleString('en-IN')}`
                 : 'Paid'}
             </div>
-            <span
-              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded inline-block mt-0.5 ${
-                s.overallStatus === 'PAID'
-                  ? 'bg-emerald-50 text-emerald-700'
-                  : s.overallStatus === 'OVERDUE'
-                    ? 'bg-red-50 text-red-700'
-                    : 'bg-amber-50 text-amber-700'
-              }`}
-            >
-              {s.overallStatus}
-            </span>
+            {(() => {
+              const displayStatus =
+                (s.overallStatus as string) === 'OVERDUE' ? 'UNPAID' : s.overallStatus;
+              return (
+                <span
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded inline-block mt-0.5 ${
+                    displayStatus === 'PAID'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : displayStatus === 'UNPAID'
+                        ? 'bg-red-50 text-red-700'
+                        : 'bg-amber-50 text-amber-700'
+                  }`}
+                >
+                  {displayStatus}
+                </span>
+              );
+            })()}
           </div>
         </div>
 

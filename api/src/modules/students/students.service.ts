@@ -15,6 +15,7 @@ import {
   CreateStudentDto,
   UpdateStudentDto,
   EnrollStudentDto,
+  UpdateEnrollmentDto,
   RecordAdvanceDto,
   AllocateAdvanceDto,
   BulkImportRowDto,
@@ -851,6 +852,195 @@ export class StudentsService {
     }
 
     return result;
+  }
+
+  async updateEnrollment(
+    studentId: string,
+    enrollmentId: string,
+    dto: UpdateEnrollmentDto,
+    actorId?: string,
+  ) {
+    const existing = await this.prisma.studentBatchEnrollment.findUnique({
+      where: { id: enrollmentId },
+      include: {
+        batch: { include: { class: true } },
+        subject: true,
+      },
+    });
+    if (!existing || existing.studentId !== studentId) {
+      throw new NotFoundException(`Enrollment ${enrollmentId} not found for student ${studentId}`);
+    }
+
+    const targetBatchId = dto.batchId || existing.batchId;
+    const targetBatch = await this.prisma.batch.findUnique({
+      where: { id: targetBatchId },
+      include: { class: true },
+    });
+    if (!targetBatch) {
+      throw new NotFoundException(`Batch ${targetBatchId} not found`);
+    }
+
+    if (dto.courseId && targetBatch.classId !== dto.courseId) {
+      throw new BadRequestException(
+        `Batch '${targetBatch.name}' does not belong to course '${dto.courseId}'`,
+      );
+    }
+
+    const targetSubjectId =
+      dto.subjectId !== undefined ? (dto.subjectId ? dto.subjectId : null) : existing.subjectId;
+
+    if (targetSubjectId) {
+      const subject = await this.prisma.subject.findUnique({
+        where: { id: targetSubjectId },
+      });
+      if (!subject || subject.classId !== targetBatch.classId) {
+        throw new BadRequestException(
+          'Selected subject does not belong to the chosen course/standard.',
+        );
+      }
+    }
+
+    let parsedStartDate: Date | undefined;
+    if (dto.startDate) {
+      const candidate = new Date(dto.startDate);
+      if (isNaN(candidate.getTime())) {
+        throw new BadRequestException('Invalid enrollment start date');
+      }
+      parsedStartDate = candidate;
+    }
+
+    const oldClassId = existing.batch.classId;
+    const newClassId = targetBatch.classId;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const conflict = await tx.studentBatchEnrollment.findFirst({
+        where: {
+          id: { not: enrollmentId },
+          studentId,
+          batchId: targetBatchId,
+          subjectId: targetSubjectId,
+        },
+      });
+
+      if (conflict) {
+        if (conflict.isActive) {
+          throw new ConflictException(
+            'This student is already actively enrolled in the selected course, subject, and batch.',
+          );
+        }
+        // Re-link any historical invoices from inactive duplicate row and delete it before updating
+        await tx.feeInvoice.updateMany({
+          where: { enrollmentId: conflict.id },
+          data: { enrollmentId },
+        });
+        await tx.studentBatchEnrollment.delete({
+          where: { id: conflict.id },
+        });
+      }
+
+      const saved = await tx.studentBatchEnrollment.update({
+        where: { id: enrollmentId },
+        data: {
+          batchId: targetBatchId,
+          subjectId: targetSubjectId,
+          isActive: true,
+          endDate: null,
+          ...(parsedStartDate ? { startDate: parsedStartDate } : {}),
+        },
+        include: {
+          batch: { include: { class: true } },
+          subject: true,
+          invoices: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              totalAmount: true,
+              paidAmount: true,
+              balanceAmount: true,
+              status: true,
+            },
+          },
+        },
+      });
+
+      // Keep unpaid invoices synchronized cleanly without touching paid or partially paid history
+      if (oldClassId !== newClassId) {
+        const remainingInOldClass = await tx.studentBatchEnrollment.count({
+          where: {
+            id: { not: enrollmentId },
+            studentId,
+            isActive: true,
+            batch: { classId: oldClassId },
+          },
+        });
+
+        if (remainingInOldClass === 0) {
+          const oldUnpaidInvoices = await tx.feeInvoice.findMany({
+            where: {
+              studentId,
+              classId: oldClassId,
+              status: InvoiceStatus.UNPAID,
+              paidAmount: { lte: 0 },
+              allocations: { none: {} },
+            },
+            select: { id: true },
+          });
+
+          const oldInvIds = oldUnpaidInvoices.map((inv) => inv.id);
+          if (oldInvIds.length > 0) {
+            await tx.feeAdjustment.deleteMany({ where: { invoiceId: { in: oldInvIds } } });
+            await tx.feeInvoiceLine.deleteMany({ where: { invoiceId: { in: oldInvIds } } });
+            await tx.feeInvoice.deleteMany({ where: { id: { in: oldInvIds } } });
+          }
+        }
+      } else {
+        await tx.feeInvoice.updateMany({
+          where: {
+            enrollmentId,
+            status: InvoiceStatus.UNPAID,
+            paidAmount: { lte: 0 },
+            allocations: { none: {} },
+          },
+          data: {
+            batchId: targetBatchId,
+            subjectId: targetSubjectId,
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actorId,
+          action: 'STUDENT_ENROLLMENT_UPDATED',
+          entityType: 'StudentBatchEnrollment',
+          entityId: enrollmentId,
+          details: {
+            studentId,
+            previous: {
+              courseId: oldClassId,
+              batchId: existing.batchId,
+              subjectId: existing.subjectId,
+            },
+            updated: {
+              courseId: newClassId,
+              batchId: targetBatchId,
+              subjectId: targetSubjectId,
+            },
+          },
+        },
+      });
+
+      return saved;
+    });
+
+    // Re-sync monthly fee invoice for updated Standard / subject tier
+    try {
+      await this.feesService.createCourseInvoiceForEnrollment(updated.id, 'MONTHLY', actorId);
+    } catch (err: any) {
+      this.logger.warn(`Could not sync invoice after enrollment edit ${updated.id}: ${err.message}`);
+    }
+
+    return updated;
   }
 
   async deactivateEnrollment(studentId: string, enrollmentId: string, actorId?: string) {
