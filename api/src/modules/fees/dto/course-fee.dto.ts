@@ -316,3 +316,17 @@ export class RecordCoursePaymentDto {
   @Type(() => PaymentAllocationItemDto)
   allocations?: PaymentAllocationItemDto[];
 }
+
+export class SkipStudentFeeDto {
+  @IsString()
+  @IsNotEmpty({ message: 'Billing cycle is required (e.g. December 2026)' })
+  billingCycle!: string;
+
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}

@@ -44,7 +44,7 @@ interface StudentAccountSummary {
   consolidatedBilled: number;
   consolidatedPaid: number;
   consolidatedBalance: number;
-  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID';
+  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'SKIPPED';
 }
 
 interface CourseFeeObligation {
@@ -590,9 +590,11 @@ export function FloatingAiAssistant() {
                   className={`text-[10px] font-semibold px-1.5 py-0.5 rounded inline-block mt-0.5 ${
                     displayStatus === 'PAID'
                       ? 'bg-emerald-50 text-emerald-700'
-                      : displayStatus === 'UNPAID'
-                        ? 'bg-red-50 text-red-700'
-                        : 'bg-amber-50 text-amber-700'
+                      : displayStatus === 'SKIPPED'
+                        ? 'bg-purple-50 text-purple-700'
+                        : displayStatus === 'UNPAID'
+                          ? 'bg-red-50 text-red-700'
+                          : 'bg-amber-50 text-amber-700'
                   }`}
                 >
                   {displayStatus}

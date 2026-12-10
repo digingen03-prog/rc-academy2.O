@@ -103,6 +103,7 @@ model User {
   advanceAllocations      StudentAdvanceAllocation[] @relation("AuthorizedAdvanceAllocations")
   createdExpenses         Expense[]              @relation("CreatedExpenses")
   approvedExpenses        Expense[]              @relation("ApprovedExpenses")
+  authorizedFeeSkips      StudentFeeSkip[]       @relation("AuthorizedStudentFeeSkips")
 
   @@map("users")
 }
@@ -317,6 +318,7 @@ model Student {
   assignedAttendanceCode AttendanceCode?
   advances               StudentAdvance[]
   staffAccrualLedgers    StaffAccrualLedger[]
+  feeSkips               StudentFeeSkip[]
 
   @@index([studentCode])
   @@index([admissionNumber])
@@ -674,6 +676,25 @@ model FeeInvoice {
   @@index([status])
   @@index([courseFeeConfigId])
   @@map("fee_invoices")
+}
+
+model StudentFeeSkip {
+  id          String   @id @default(uuid())
+  studentId   String
+  payPeriod   String   // Normalized "YYYY-MM", e.g. "2026-12"
+  cycleLabel  String   // e.g. "December 2026"
+  reason      String   @default("CANNOT_PAY") // "CANNOT_PAY", "WITHOUT_FEE", or custom reason
+  notes       String?
+  skippedById String
+  skippedAt   DateTime @default(now())
+
+  student   Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  skippedBy User    @relation("AuthorizedStudentFeeSkips", fields: [skippedById], references: [id])
+
+  @@unique([studentId, payPeriod])
+  @@index([payPeriod])
+  @@index([studentId])
+  @@map("student_fee_skips")
 }
 
 model FeeInvoiceLine {

@@ -177,7 +177,6 @@ export default function FinanceAnalyticsPage() {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   });
-  const [staffSearchQuery, setStaffSearchQuery] = useState('');
   const [ledgerSearchQuery, setLedgerSearchQuery] = useState('');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState('');
   const [ledgerModelFilter, setLedgerModelFilter] = useState('');
@@ -485,19 +484,6 @@ export default function FinanceAnalyticsPage() {
     link.click();
     document.body.removeChild(link);
   };
-
-  // Filtered staff list
-  const filteredStaff = useMemo(() => {
-    return staffSettlements.filter((s) => {
-      const q = staffSearchQuery.toLowerCase();
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.email.toLowerCase().includes(q) ||
-        s.compensationModel.toLowerCase().includes(q) ||
-        s.designation.toLowerCase().includes(q)
-      );
-    });
-  }, [staffSettlements, staffSearchQuery]);
 
   // Filtered ledger entries
   const filteredLedger = useMemo(() => {
@@ -1117,144 +1103,21 @@ export default function FinanceAnalyticsPage() {
         )}
 
         {/* ==================================================================== */}
-        {/* TAB 2: STAFF SETTLEMENTS DIRECTORY */}
+        {/* TAB 2: UNIFIED STAFF SETTLEMENTS DIRECTORY */}
         {/* ==================================================================== */}
         {activeTab === 'settlements' && (
-          <div className="space-y-6">
-            <StaffSettlementsDirectory />
-
-            <div className="pt-6 border-t border-neutral-200 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div>
-                  <h3 className="text-base font-bold text-black">Direct Staff Disbursal & Bank Payout Execution</h3>
-                  <p className="text-xs text-neutral-500">
-                    Execute one-click bank/UPI disbursements for accumulated staff balances
-                  </p>
-                </div>
-
-                <div className="relative w-full sm:w-72">
-                  <Search className="w-3.5 h-3.5 absolute left-3 top-3 text-neutral-400" />
-                  <input
-                    type="text"
-                    placeholder="Search faculty or role..."
-                    value={staffSearchQuery}
-                    onChange={(e) => setStaffSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 text-xs border border-neutral-200 rounded-xl focus:outline-none focus:border-[#FF8500]"
-                  />
-                </div>
-              </div>
-
-            <div className="bg-white rounded-2xl border border-neutral-200 shadow-card overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 uppercase font-semibold text-[11px] tracking-wider">
-                      <th className="py-3 px-4">Faculty / Staff Member</th>
-                      <th className="py-3 px-4">Role & Model</th>
-                      <th className="py-3 px-4 text-right">Total Accrued (₹)</th>
-                      <th className="py-3 px-4 text-right">Settled (₹)</th>
-                      <th className="py-3 px-4 text-right">Pending Settlement (₹)</th>
-                      <th className="py-3 px-4 text-center">Status</th>
-                      <th className="py-3 px-4 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100 text-neutral-800">
-                    {filteredStaff.length === 0 ? (
-                      <tr>
-                        <td colSpan={7} className="py-8 text-center text-neutral-400">
-                          No staff settlement records matching search.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredStaff.map((s) => (
-                        <tr key={s.staffId} className="hover:bg-neutral-50/70 transition-colors">
-                          <td className="py-3.5 px-4">
-                            <span className="font-bold text-black block">{s.name}</span>
-                            <span className="text-[11px] text-neutral-400">{s.email}</span>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span className="font-semibold text-neutral-800 block">{s.designation}</span>
-                            <Badge
-                              variant="outline"
-                              className={`text-[10px] mt-0.5 ${
-                                s.compensationModel.includes('FIXED')
-                                  ? 'border-blue-200 text-blue-700 bg-blue-50/50'
-                                  : 'border-[#FF8500]/30 text-[#FF8500] bg-orange-50/40'
-                              }`}
-                            >
-                              {s.compensationModel.replace('_', ' ')}
-                            </Badge>
-                          </td>
-                          <td className="py-3.5 px-4 text-right font-mono font-medium">
-                            <div>₹{s.totalEarned.toLocaleString()}</div>
-                            {s.isProrated && s.daysWorked !== undefined && (
-                              <span className="text-[10px] text-amber-700 bg-amber-50 px-1 py-0.5 rounded border border-amber-200 inline-block font-sans mt-0.5">
-                                Prorated ({s.daysWorked}/{s.daysInMonth}d)
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4 text-right font-mono font-bold text-emerald-700">₹{s.totalPaid.toLocaleString()}</td>
-                          <td className="py-3.5 px-4 text-right font-mono font-bold text-purple-700">₹{s.pendingSettlement.toLocaleString()}</td>
-                          <td className="py-3.5 px-4 text-center">
-                            <Badge variant={s.pendingSettlement > 0 ? 'warning' : 'success'}>
-                              {s.pendingSettlement <= 0
-                                ? 'Settled'
-                                : s.totalPaid > 0
-                                  ? 'Partial'
-                                  : 'Due'}
-                            </Badge>
-                          </td>
-                          <td className="py-3.5 px-4 text-right">
-                            {s.pendingSettlement > 0 ? (
-                              <div className="flex items-center justify-end gap-1.5">
-                                {s.totalPaid > 0 && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => handleOpenSettleModal(s, 'history')}
-                                    className="text-xs"
-                                    title="View split payment history"
-                                  >
-                                    History
-                                  </Button>
-                                )}
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  onClick={() => handleOpenSettleModal(s, 'settle')}
-                                  className="text-xs shadow-xs"
-                                >
-                                  Settle Now
-                                </Button>
-                              </div>
-                            ) : (
-                              <div className="flex items-center justify-end gap-2">
-                                <span className="text-xs text-neutral-400 font-semibold flex items-center gap-1">
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" /> Settled
-                                </span>
-                                {(s.totalPaid > 0 || payoutsList.some((p) => p.staffId === s.staffId)) && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => handleOpenSettleModal(s, 'history')}
-                                    className="text-xs"
-                                  >
-                                    History
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          <div className="space-y-4">
+            <StaffSettlementsDirectory
+              month={selectedMonth}
+              onMonthChange={setSelectedMonth}
+              salarySettlements={staffSettlements}
+              payoutStaffIds={Array.from(new Set(payoutsList.map((p) => p.staffId)))}
+              onOpenSettleModal={handleOpenSettleModal}
+              onRefreshParent={handleRefresh}
+              refreshSignal={payoutsList.length}
+            />
           </div>
-        </div>
-      )}
+        )}
 
         {/* ==================================================================== */}
         {/* TAB 3: PAYOUTS & EXPENSES LOG */}

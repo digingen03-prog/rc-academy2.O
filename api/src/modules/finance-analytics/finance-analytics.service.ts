@@ -94,11 +94,12 @@ export class FinanceAnalyticsService {
     tier?: string | null,
     fallbackShare: number = 70,
   ): boolean {
+    if (!compensationRule) return false;
     const parsed = parseStaffSettlementRule(compensationRule, fallbackShare);
     const cfg = parsed.config;
-    if (!cfg || cfg.percentageBasis !== 'PAID_AMOUNT') return false;
-    if (parsed.mode === 'REVENUE_SHARE_PERCENTAGE') return true;
-    if (parsed.mode !== 'STUDENT_TIER_BASED') return false;
+    if (cfg?.percentageBasis === 'BILLED_AMOUNT') return false;
+    if (parsed.mode === 'REVENUE_SHARE_PERCENTAGE' || parsed.mode === 'LEGACY') return true;
+    if (parsed.mode !== 'STUDENT_TIER_BASED' || !cfg) return false;
     const normalized =
       tier === 'TWO_SUBJECTS' ? 'TWO_SUBJECTS' : tier === 'SINGLE' || tier === 'SINGLE_SUBJECT' ? 'SINGLE' : 'ALL';
     if (normalized === 'ALL') return cfg.allSubjects?.type === 'PERCENTAGE';
@@ -179,6 +180,14 @@ export class FinanceAnalyticsService {
         where: { isActive: true },
       });
 
+      const skippedRows: any[] = (this.prisma as any).studentFeeSkip?.findMany
+        ? await (this.prisma as any).studentFeeSkip.findMany({
+            where: { payPeriod: targetMonth },
+            select: { studentId: true },
+          })
+        : [];
+      const skippedStudentIds = new Set(skippedRows.map((r: any) => r.studentId));
+
       // Group active enrollments by studentId::classId
       interface StudentClassEnrollmentGroup {
         studentId: string;
@@ -194,7 +203,11 @@ export class FinanceAnalyticsService {
       const studentClassGroups = new Map<string, StudentClassEnrollmentGroup>();
 
       for (const en of enrollments as any[]) {
-        if (!en.student || ['WITHDRAWN', 'INACTIVE', 'DROPPED'].includes(en.student.status)) {
+        if (
+          !en.student ||
+          ['WITHDRAWN', 'INACTIVE', 'DROPPED'].includes(en.student.status) ||
+          skippedStudentIds.has(en.studentId)
+        ) {
           continue;
         }
         const classId = en.batch?.classId;
@@ -438,7 +451,8 @@ export class FinanceAnalyticsService {
             const currentAmt = Number(existingForAssign.amount || 0);
             const targetAmt = Number(calc.staffPoolAmount || 0);
             const currentPaid = Number(existingForAssign.studentFeePaid || 0);
-            const shouldUpdatePaid = payments.length > 0 && currentPaid !== paidInCycle;
+            const shouldUpdatePaid =
+              Boolean((this.prisma as any).payment?.findMany) && currentPaid !== paidInCycle;
 
             if (
               currentAmt !== targetAmt ||
@@ -581,17 +595,19 @@ export class FinanceAnalyticsService {
     }
 
     // Also include general staff & administrative staff with fixed compensation terms
-    const generalStaff = await this.prisma.user.findMany({
-      where: {
-        status: 'ACTIVE',
-        OR: [
-          { staffCategory: 'GENERAL' },
-          { compensationModel: 'FIXED_SALARY' },
-          { fixedSalaryAmount: { gt: 0 } },
-          { userRoles: { some: { role: { name: { in: ['STAFF', 'ACCOUNTANT'] } } } } },
-        ],
-      },
-    });
+    const generalStaff = (this.prisma as any).user?.findMany
+      ? await (this.prisma as any).user.findMany({
+          where: {
+            status: 'ACTIVE',
+            OR: [
+              { staffCategory: 'GENERAL' },
+              { compensationModel: 'FIXED_SALARY' },
+              { fixedSalaryAmount: { gt: 0 } },
+              { userRoles: { some: { role: { name: { in: ['STAFF', 'ACCOUNTANT'] } } } } },
+            ],
+          },
+        })
+      : [];
 
     for (const gs of generalStaff) {
       if (!staffMap.has(gs.id)) {
@@ -769,7 +785,7 @@ export class FinanceAnalyticsService {
       let effectiveRealizedAmount = realizedAmount;
       let facultyProration: any = null;
 
-      if (totalEntitlement === 0) {
+      if (totalEntitlement === 0 && accruals.length === 0) {
         const facultyUser = await this.prisma.user.findUnique({
           where: { id: staffId },
           select: { fixedSalaryAmount: true, dateOfJoining: true, compensationEffectiveDate: true, createdAt: true },
@@ -1019,6 +1035,10 @@ export class FinanceAnalyticsService {
                 p.receiptNumber ||
                 l.invoiceId ||
                 'INV-REF';
+              const proportionalAccrual =
+                paid > 0
+                  ? Math.round((amtPaidForClass / paid) * staffRealized * 100) / 100
+                  : staffRealized;
               paymentsList.push({
                 date: (p.paidAt ? new Date(p.paidAt) : l.occurredAt).toISOString(),
                 receiptNumber: p.receiptNumber || invNum,
@@ -1028,7 +1048,7 @@ export class FinanceAnalyticsService {
                 amountPaid: amtPaidForClass,
                 status: paid >= studentFee ? 'PAID' : 'PARTIAL',
                 ledgerId: l.id,
-                accrualAmount: staffRealized,
+                accrualAmount: proportionalAccrual,
               });
             }
           }

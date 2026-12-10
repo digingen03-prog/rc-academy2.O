@@ -17,6 +17,10 @@ import {
   Clock,
   Sparkles,
   BookOpen,
+  Search,
+  Wallet,
+  Check,
+  Download,
 } from 'lucide-react';
 import { ApiClient } from '@/lib/api/api-client';
 
@@ -60,12 +64,18 @@ export interface StaffSettlementRow {
 export interface StudentHistoryItem {
   studentId: string;
   studentName: string;
+  studentCode?: string;
+  courseName?: string;
+  enrolledSubjects?: string;
   tier: string;
   studentFee: number;
   staffAmount: number;
   payments: {
     date: string;
+    receiptNumber?: string;
     invoiceId: string;
+    paymentMethod?: string;
+    cycleLabel?: string;
     amountPaid: number;
     status: string;
     ledgerId: string;
@@ -82,8 +92,24 @@ export interface AccrualLedgerNode {
   tier: string;
   type: 'ACCRUAL' | 'REVERSAL' | 'TRUE_UP';
   amount: number;
+  studentFeePaid?: number;
+  staffRealized?: number;
   invoiceId?: string;
   note?: string;
+}
+
+export interface StaffPayoutRecordSummary {
+  id: string;
+  payoutNumber: string;
+  totalAmount: number;
+  status: string;
+  paymentMethod: string;
+  reference?: string | null;
+  notes?: string | null;
+  approvedAt: string;
+  approvedBy?: string | null;
+  paidAt?: string | null;
+  paidBy?: string | null;
 }
 
 export interface RunningTotalNode {
@@ -93,6 +119,8 @@ export interface RunningTotalNode {
 
 export interface StaffHistoryDetail {
   staff: { id: string; name: string; courses: { courseId: string; courseName: string }[] };
+  payPeriod?: string;
+  cycleLabel?: string;
   summary: {
     totalEntitlement: number;
     realizedAmount: number;
@@ -105,10 +133,60 @@ export interface StaffHistoryDetail {
   runningTotal: RunningTotalNode[];
 }
 
-export default function StaffSettlementsDirectory() {
+export interface StaffSettlementDetailSummary {
+  staffId: string;
+  name: string;
+  email: string;
+  roles: string[];
+  designation: string;
+  compensationModel: string;
+  fixedSalaryAmount: number | null;
+  assignedCoursesCount: number;
+  totalEarned: number;
+  totalPaid: number;
+  pendingSettlement: number;
+  unsettledEntriesCount: number;
+  hasPendingSettlement: boolean;
+  dateOfJoining?: string;
+  isProrated?: boolean;
+  daysWorked?: number;
+  daysInMonth?: number;
+  fullSalaryAmount?: number;
+}
+
+export interface StaffSettlementsDirectoryProps {
+  month?: string;
+  onMonthChange?: (month: string) => void;
+  salarySettlements?: StaffSettlementDetailSummary[];
+  payoutStaffIds?: string[];
+  onOpenSettleModal?: (staff: StaffSettlementDetailSummary, mode: 'settle' | 'history') => void;
+  onRefreshParent?: () => Promise<void> | void;
+  refreshSignal?: number;
+}
+
+export default function StaffSettlementsDirectory({
+  month,
+  onMonthChange,
+  salarySettlements = [],
+  payoutStaffIds = [],
+  onOpenSettleModal,
+  onRefreshParent,
+  refreshSignal = 0,
+}: StaffSettlementsDirectoryProps = {}) {
   const currentMonthStr = new Date().toISOString().slice(0, 7);
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
+  const [internalMonth, setInternalMonth] = useState<string>(
+    month && month !== 'ALL' ? month : currentMonthStr,
+  );
+  const selectedMonth = month && month !== 'ALL' ? month : internalMonth;
+
+  useEffect(() => {
+    if (month && month !== 'ALL') {
+      setInternalMonth(month);
+    }
+  }, [month]);
+
   const [filterType, setFilterType] = useState<'ALL' | 'PENDING' | 'REVERSALS'>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [settlements, setSettlements] = useState<StaffSettlementRow[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -135,10 +213,105 @@ export default function StaffSettlementsDirectory() {
     }
   }, [selectedMonth]);
 
-  // Initial fetch and on month change
+  // Initial fetch and on month/refreshSignal change
   useEffect(() => {
     fetchSettlements();
-  }, [fetchSettlements]);
+  }, [fetchSettlements, refreshSignal]);
+
+  const handleMonthSelect = (nextMonth: string) => {
+    const resolved = nextMonth || currentMonthStr;
+    setInternalMonth(resolved);
+    onMonthChange?.(resolved);
+  };
+
+  const handleRefreshAll = async () => {
+    await Promise.all([fetchSettlements(), Promise.resolve(onRefreshParent?.())]);
+  };
+
+  const csvEscape = (value: unknown): string => {
+    if (value === null || value === undefined) return '';
+    const str = String(value);
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const handleDownloadPayoutHistoryCsv = () => {
+    if (!drawerDetail || !selectedStaffForDrawer) return;
+
+    const rows: string[] = [];
+    const pushRow = (cells: unknown[]) => {
+      rows.push(cells.map(csvEscape).join(','));
+    };
+
+    const staffName = drawerDetail.staff?.name || selectedStaffForDrawer.staffName;
+    const cycleDisplay = drawerDetail.cycleLabel || drawerDetail.payPeriod || selectedMonth;
+
+    pushRow(['Staff Name', staffName, 'Month', cycleDisplay]);
+    pushRow([]);
+    pushRow(['S.No', 'Student Name', 'Paid', 'Paid Amount', 'Splitting Amount']);
+
+    if (drawerDetail.students.length === 0) {
+      pushRow(['', 'No students recorded for this month', '', 0, 0]);
+    } else {
+      let sumPaidAmount = 0;
+      let sumSplittingAmount = 0;
+      let paidStudentsCount = 0;
+
+      drawerDetail.students.forEach((student, idx) => {
+        const studentPaidTotal = (student.payments || []).reduce(
+          (sum, p) => sum + Number(p.amountPaid || 0),
+          0,
+        );
+        const splittingAmount = Number(student.staffRealized || 0);
+        const paidStatus =
+          studentPaidTotal <= 0
+            ? 'Unpaid'
+            : student.studentFee > 0 && studentPaidTotal < student.studentFee
+              ? 'Partial'
+              : 'Paid';
+
+        if (studentPaidTotal > 0) {
+          paidStudentsCount += 1;
+        }
+        sumPaidAmount += studentPaidTotal;
+        sumSplittingAmount += splittingAmount;
+
+        pushRow([
+          idx + 1,
+          student.studentName,
+          paidStatus,
+          Math.round(studentPaidTotal * 100) / 100,
+          Math.round(splittingAmount * 100) / 100,
+        ]);
+      });
+
+      pushRow([
+        'Total',
+        `${drawerDetail.students.length} Students`,
+        `${paidStudentsCount} Paid`,
+        Math.round(sumPaidAmount * 100) / 100,
+        Math.round(sumSplittingAmount * 100) / 100,
+      ]);
+    }
+
+    const csvContent = '\uFEFF' + rows.join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const safeName =
+      staffName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'staff';
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `payout-history-${safeName}-${selectedMonth}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   // Window focus & interval re-fetch (every 60s) so new payments visibly increase totals
   useEffect(() => {
@@ -174,17 +347,89 @@ export default function StaffSettlementsDirectory() {
     }
   };
 
-  // Filtered rows
-  const filteredRows = settlements.filter((row) => {
-    if (filterType === 'PENDING') return row.pendingAmount > 0;
-    if (filterType === 'REVERSALS') return (row.reversalCount || 0) > 0;
-    return true;
+  // Unify rows across /finance-analytics/staff-settlements and /salary/staff-settlements
+  const salaryById = new Map<string, StaffSettlementDetailSummary>(
+    salarySettlements.map((s) => [s.staffId, s]),
+  );
+  const payoutStaffSet = new Set(payoutStaffIds);
+
+  const unifiedRows = (() => {
+    const list: Array<{
+      staffId: string;
+      row: StaffSettlementRow | null;
+      salary: StaffSettlementDetailSummary;
+      accrued: number;
+      settled: number;
+      pending: number;
+      reversalCount: number;
+    }> = [];
+    const seenIds = new Set<string>();
+
+    const toFallbackSalary = (row: StaffSettlementRow): StaffSettlementDetailSummary => ({
+      staffId: row.staffId,
+      name: row.staffName,
+      email: '',
+      roles: [],
+      designation: row.isGeneralStaff ? 'Academy Staff' : 'Faculty Member',
+      compensationModel: row.isGeneralStaff ? 'FIXED_SALARY' : 'REVENUE_SHARING',
+      fixedSalaryAmount: null,
+      assignedCoursesCount: row.courses.length,
+      totalEarned: row.totalEntitlement,
+      totalPaid: row.settledAmount ?? 0,
+      pendingSettlement: row.payableBalance ?? row.pendingAmount ?? 0,
+      unsettledEntriesCount: 0,
+      hasPendingSettlement: (row.payableBalance ?? row.pendingAmount ?? 0) > 0,
+    });
+
+    for (const row of settlements) {
+      seenIds.add(row.staffId);
+      const salary = salaryById.get(row.staffId) || toFallbackSalary(row);
+      list.push({
+        staffId: row.staffId,
+        row,
+        salary,
+        accrued: salary.totalEarned,
+        settled: salary.totalPaid,
+        pending: salary.pendingSettlement,
+        reversalCount: row.reversalCount || 0,
+      });
+    }
+
+    for (const s of salarySettlements) {
+      if (seenIds.has(s.staffId)) continue;
+      list.push({
+        staffId: s.staffId,
+        row: null,
+        salary: s,
+        accrued: s.totalEarned,
+        settled: s.totalPaid,
+        pending: s.pendingSettlement,
+        reversalCount: 0,
+      });
+    }
+
+    return list;
+  })();
+
+  const filteredRows = unifiedRows.filter((item) => {
+    if (filterType === 'PENDING' && item.pending <= 0) return false;
+    if (filterType === 'REVERSALS' && item.reversalCount <= 0) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    const coursesMatch = item.row?.courses?.some((c) => c.courseName.toLowerCase().includes(q));
+    return (
+      item.salary.name.toLowerCase().includes(q) ||
+      item.salary.email.toLowerCase().includes(q) ||
+      item.salary.designation.toLowerCase().includes(q) ||
+      item.salary.compensationModel.toLowerCase().includes(q) ||
+      Boolean(coursesMatch)
+    );
   });
 
   return (
     <div className="space-y-4">
-      {/* Control Bar: Month Picker, Filters, and Refresh */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-neutral-200/90 shadow-2xs">
+      {/* Unified Control Bar: Pay Period, Filters, Search, and Refresh */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-neutral-200/90 shadow-2xs">
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="flex items-center gap-2 bg-neutral-50 px-3 py-1.5 rounded-xl border border-neutral-200 text-xs font-semibold text-neutral-700">
             <Calendar className="w-4 h-4 text-[#FF8500]" />
@@ -192,7 +437,7 @@ export default function StaffSettlementsDirectory() {
             <input
               type="month"
               value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value || currentMonthStr)}
+              onChange={(e) => handleMonthSelect(e.target.value)}
               className="bg-transparent font-bold text-neutral-900 border-none outline-none cursor-pointer"
             />
           </div>
@@ -205,7 +450,7 @@ export default function StaffSettlementsDirectory() {
                 filterType === 'ALL' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-600 hover:text-black'
               }`}
             >
-              All Staff ({settlements.length})
+              All Staff ({unifiedRows.length})
             </button>
             <button
               type="button"
@@ -214,7 +459,7 @@ export default function StaffSettlementsDirectory() {
                 filterType === 'PENDING' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-600 hover:text-black'
               }`}
             >
-              With Pending ({settlements.filter((s) => s.pendingAmount > 0).length})
+              With Pending ({unifiedRows.filter((s) => s.pending > 0).length})
             </button>
             <button
               type="button"
@@ -223,20 +468,33 @@ export default function StaffSettlementsDirectory() {
                 filterType === 'REVERSALS' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-600 hover:text-black'
               }`}
             >
-              Reversals ({settlements.filter((s) => (s.reversalCount || 0) > 0).length})
+              Reversals ({unifiedRows.filter((s) => s.reversalCount > 0).length})
             </button>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={fetchSettlements}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-neutral-200 hover:border-neutral-300 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-semibold rounded-xl transition cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2 w-full lg:w-auto">
+          <div className="relative flex-1 sm:w-64">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-neutral-400" />
+            <input
+              type="text"
+              placeholder="Search staff, role or course..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-8 pr-3 py-1.5 text-xs border border-neutral-200 rounded-xl focus:outline-none focus:border-[#FF8500]"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleRefreshAll}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-neutral-200 hover:border-neutral-300 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-semibold rounded-xl transition cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -276,111 +534,181 @@ export default function StaffSettlementsDirectory() {
                   </td>
                 </tr>
               ) : (
-                filteredRows.map((row) => (
-                  <tr key={row.staffId} className="hover:bg-neutral-50/80 transition-colors">
-                    <td className="py-3.5 px-4 font-bold text-neutral-900">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-orange-100 text-[#CC6B00] flex items-center justify-center font-bold text-xs uppercase shadow-2xs">
-                          {row.staffName ? row.staffName.charAt(0) : 'S'}
+                filteredRows.map(({ staffId, row, salary, accrued, settled, pending, reversalCount }) => {
+                  const hasSettlementHistory = settled > 0 || payoutStaffSet.has(staffId);
+                  return (
+                    <tr key={staffId} className="hover:bg-neutral-50/80 transition-colors">
+                      <td className="py-3.5 px-4 font-bold text-neutral-900">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-full bg-orange-100 text-[#CC6B00] flex items-center justify-center font-bold text-xs uppercase shadow-2xs shrink-0">
+                            {salary.name ? salary.name.charAt(0) : 'S'}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-neutral-900">{salary.name}</div>
+                            <div className="text-[11px] font-normal text-neutral-500 truncate max-w-[190px]">
+                              {salary.designation}
+                            </div>
+                            <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.2 rounded border ${
+                                  salary.compensationModel.includes('FIXED')
+                                    ? 'border-blue-200 text-blue-700 bg-blue-50/60'
+                                    : 'border-[#FF8500]/30 text-[#CC6B00] bg-orange-50/60'
+                                }`}
+                              >
+                                {salary.compensationModel.replace('_', ' ')}
+                              </span>
+                              {reversalCount > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
+                                  <AlertTriangle className="w-2.5 h-2.5" /> Reversal
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                        <div>
-                          <div className="font-bold text-sm text-neutral-900">{row.staffName}</div>
-                          {row.reversalCount && row.reversalCount > 0 ? (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
-                              <AlertTriangle className="w-2.5 h-2.5" /> Reversal Logged
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td className="py-3.5 px-4">
-                      <div className="flex flex-wrap gap-1 max-w-[200px]">
-                        {row.courses.length === 0 ? (
-                          <span className="text-neutral-400 text-[11px] italic">General Staff</span>
-                        ) : (
-                          row.courses.map((c) => (
-                            <span
-                              key={c.courseId}
-                              className="px-2 py-0.5 rounded text-[10.5px] font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200/60"
-                            >
-                              {c.courseName}
-                            </span>
-                          ))
-                        )}
-                      </div>
-                    </td>
-
-                    {row.totalStudents === 0 && row.totalEntitlement > 0 ? (
-                      <td colSpan={3} className="py-3.5 px-4 font-mono text-neutral-600">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-semibold text-xs text-neutral-800">
-                            {row.isGeneralStaff ? 'Fixed Monthly Agreement' : 'Base Monthly Salary'}
-                          </span>
-                          {row.proration?.isProrated ? (
-                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
-                              Prorated ({row.proration.daysWorked}/{row.proration.daysInMonth} days from {row.proration.joiningDate})
-                            </span>
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-wrap gap-1 max-w-[200px]">
+                          {!row || row.courses.length === 0 ? (
+                            <span className="text-neutral-400 text-[11px] italic">General Staff</span>
                           ) : (
-                            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                              Full Month ({inr.format(row.proration?.fullMonthlySalary || row.totalEntitlement)})
-                            </span>
+                            row.courses.map((c) => (
+                              <span
+                                key={c.courseId}
+                                className="px-2 py-0.5 rounded text-[10.5px] font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200/60"
+                              >
+                                {c.courseName}
+                              </span>
+                            ))
                           )}
                         </div>
                       </td>
-                    ) : (
-                      <>
-                        <td className="py-3.5 px-4 font-mono">
-                          <span className="font-bold text-neutral-900">{row.tiers.all.students} std</span>
-                          <div className="text-[10px] text-neutral-500">→ {inr.format(row.tiers.all.entitlement)}</div>
+
+                      {!row || (row.totalStudents === 0 && accrued > 0) ? (
+                        <td colSpan={3} className="py-3.5 px-4 font-mono text-neutral-600">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-xs text-neutral-800">
+                              {salary.compensationModel.includes('FIXED') || row?.isGeneralStaff
+                                ? 'Fixed Monthly Agreement'
+                                : 'Accrued Balance'}
+                            </span>
+                            {(row?.proration?.isProrated || salary.isProrated) ? (
+                              <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                                Prorated ({row?.proration?.daysWorked ?? salary.daysWorked}/
+                                {row?.proration?.daysInMonth ?? salary.daysInMonth}d)
+                              </span>
+                            ) : accrued > 0 ? (
+                              <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                                Full Month ({inr.format(row?.proration?.fullMonthlySalary || salary.fullSalaryAmount || accrued)})
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
+                      ) : (
+                        <>
+                          <td className="py-3.5 px-4 font-mono">
+                            <span className="font-bold text-neutral-900">{row.tiers.all.students} std</span>
+                            <div className="text-[10px] text-neutral-500">→ {inr.format(row.tiers.all.entitlement)}</div>
+                          </td>
 
-                        <td className="py-3.5 px-4 font-mono">
-                          <span className="font-bold text-neutral-900">{row.tiers.two.students} std</span>
-                          <div className="text-[10px] text-neutral-500">→ {inr.format(row.tiers.two.entitlement)}</div>
-                        </td>
+                          <td className="py-3.5 px-4 font-mono">
+                            <span className="font-bold text-neutral-900">{row.tiers.two.students} std</span>
+                            <div className="text-[10px] text-neutral-500">→ {inr.format(row.tiers.two.entitlement)}</div>
+                          </td>
 
-                        <td className="py-3.5 px-4 font-mono">
-                          <span className="font-bold text-neutral-900">{row.tiers.single.students} std</span>
-                          <div className="text-[10px] text-neutral-500">→ {inr.format(row.tiers.single.entitlement)}</div>
-                        </td>
-                      </>
-                    )}
-
-                    <td className="py-3.5 px-4 text-center font-bold text-sm font-mono text-neutral-900">
-                      {row.totalStudents}
-                    </td>
-
-                    {/* Total Payout Cell (Primary Entitlement, Secondary Realized / Pending) */}
-                    <td className="py-3.5 px-4">
-                      <div className="font-extrabold text-sm font-mono text-[#CC6B00]">
-                        {inr.format(row.totalEntitlement)}
-                      </div>
-                      <div className="text-[10.5px] font-mono text-neutral-500 mt-0.5">
-                        <span className="text-emerald-700 font-semibold">Realized {inr.format(row.realizedAmount)}</span>
-                        <span className="text-neutral-300 mx-1">/</span>
-                        <span className="text-amber-700 font-semibold">Pending {inr.format(row.pendingAmount)}</span>
-                      </div>
-                      {typeof row.payableBalance === 'number' && (
-                        <div className="text-[10px] font-mono text-purple-700 font-semibold mt-0.5">
-                          Payable: {inr.format(row.payableBalance)}
-                        </div>
+                          <td className="py-3.5 px-4 font-mono">
+                            <span className="font-bold text-neutral-900">{row.tiers.single.students} std</span>
+                            <div className="text-[10px] text-neutral-500">→ {inr.format(row.tiers.single.entitlement)}</div>
+                          </td>
+                        </>
                       )}
-                    </td>
 
-                    <td className="py-3.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDrawer(row)}
-                        title="View Payout History & Timeline"
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-neutral-200 hover:border-[#FF8500] hover:bg-orange-50/70 text-neutral-700 hover:text-[#CC6B00] font-bold text-xs transition cursor-pointer shadow-2xs"
-                      >
-                        <Info className="w-3.5 h-3.5 text-[#FF8500]" />
-                        <span>History</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                      <td className="py-3.5 px-4 text-center font-bold text-sm font-mono text-neutral-900">
+                        {row?.totalStudents ?? 0}
+                      </td>
+
+                      {/* Unified Payout & Settlement Summary Cell */}
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-extrabold text-sm font-mono text-[#CC6B00]">
+                            ₹{accrued.toLocaleString('en-IN')}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full border ${
+                              pending <= 0
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : settled > 0
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-orange-50 text-[#CC6B00] border-orange-200'
+                            }`}
+                          >
+                            {pending <= 0 ? 'Settled' : settled > 0 ? 'Partial' : 'Due'}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] font-mono mt-0.5 flex flex-wrap gap-x-2">
+                          <span className="text-emerald-700 font-semibold">
+                            Settled: ₹{settled.toLocaleString('en-IN')}
+                          </span>
+                          <span className="text-purple-700 font-bold">
+                            Pending: ₹{pending.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        {row && row.pendingAmount > 0 && (
+                          <div className="text-[10px] font-mono text-neutral-500 mt-0.5">
+                            Cycle Realized {inr.format(row.realizedAmount)} / Awaiting {inr.format(row.pendingAmount)}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Single-Table Actions: History (Drawer) + Settlement History + Settle Now */}
+                      <td className="py-3.5 px-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          {row && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDrawer(row)}
+                              title="History — Student Breakdown & Accrual Timeline"
+                              aria-label="History — Student Breakdown & Accrual Timeline"
+                              className="w-8 h-8 rounded-lg border border-orange-200 bg-orange-50/70 hover:bg-orange-100 text-[#FF8500] inline-flex items-center justify-center transition cursor-pointer shadow-2xs"
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {onOpenSettleModal && hasSettlementHistory && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenSettleModal(salary, 'history')}
+                              title="Settlement History — Bank Payout & Split Payouts"
+                              aria-label="Settlement History — Bank Payout & Split Payouts"
+                              className="w-8 h-8 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-700 inline-flex items-center justify-center transition cursor-pointer shadow-2xs"
+                            >
+                              <Clock className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {onOpenSettleModal && (
+                            pending > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenSettleModal(salary, 'settle')}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FF8500] hover:bg-[#e67800] text-white font-bold text-xs transition cursor-pointer shadow-xs"
+                              >
+                                <Wallet className="w-3.5 h-3.5" />
+                                <span>Settle Now</span>
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold px-2 py-1">
+                                <Check className="w-3.5 h-3.5" /> Settled
+                              </span>
+                            )
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -400,7 +728,7 @@ export default function StaffSettlementsDirectory() {
           <div className="absolute inset-y-0 right-0 max-w-full flex pl-10">
             <div className="w-screen max-w-2xl bg-white shadow-2xl border-l border-neutral-200 flex flex-col animate-in slide-in-from-right duration-200">
               {/* Drawer Header */}
-              <div className="p-4 sm:p-5 border-b border-neutral-200 bg-gradient-to-r from-orange-50/40 via-neutral-50 to-white flex items-center justify-between">
+              <div className="p-4 sm:p-5 border-b border-neutral-200 bg-gradient-to-r from-orange-50/40 via-neutral-50 to-white flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-bold text-neutral-900 flex items-center gap-2">
                     <Receipt className="w-4 h-4 text-[#FF8500]" />
@@ -410,13 +738,25 @@ export default function StaffSettlementsDirectory() {
                     Live audit trail of enrollment entitlements, student payments, and realization timeline.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-black hover:bg-neutral-100 transition cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPayoutHistoryCsv}
+                    disabled={drawerLoading || !drawerDetail}
+                    title="Download detailed CSV report"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-[#C25E00] text-xs font-semibold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen(false)}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:text-black hover:bg-neutral-100 transition cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
               {/* Drawer Body */}
@@ -533,14 +873,26 @@ export default function StaffSettlementsDirectory() {
                                   <td className="py-2 px-3 font-mono text-neutral-600">{inr.format(std.studentFee)}</td>
                                   <td className="py-2 px-3 font-mono font-bold text-neutral-900">{inr.format(std.staffAmount)}</td>
                                   <td className="py-2 px-3">
-                                    {std.payments.length > 0 ? (
-                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                        <CheckCircle2 className="w-2.5 h-2.5" />
-                                        {inr.format(std.payments.reduce((s, p) => s + p.amountPaid, 0))}
-                                      </span>
-                                    ) : (
-                                      <span className="text-neutral-400 text-[10px] italic">Unpaid</span>
-                                    )}
+                                    {(() => {
+                                      const totalPaid = std.payments.reduce((s, p) => s + p.amountPaid, 0);
+                                      if (totalPaid <= 0) {
+                                        return <span className="text-neutral-400 text-[10px] italic">Unpaid</span>;
+                                      }
+                                      const isPartialPaid = std.studentFee > 0 && totalPaid < std.studentFee;
+                                      return (
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold border ${
+                                            isPartialPaid
+                                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          }`}
+                                        >
+                                          <CheckCircle2 className="w-2.5 h-2.5" />
+                                          {inr.format(totalPaid)}
+                                          {isPartialPaid ? ' (Partial)' : ''}
+                                        </span>
+                                      );
+                                    })()}
                                   </td>
                                   <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700">
                                     {inr.format(std.staffRealized)}
@@ -629,7 +981,16 @@ export default function StaffSettlementsDirectory() {
               </div>
 
               {/* Drawer Footer */}
-              <div className="p-4 border-t border-neutral-200 bg-neutral-50/60 flex justify-end">
+              <div className="p-4 border-t border-neutral-200 bg-neutral-50/60 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={handleDownloadPayoutHistoryCsv}
+                  disabled={drawerLoading || !drawerDetail}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-orange-50 text-[#C25E00] border border-orange-200 text-xs font-semibold rounded-xl transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Download className="w-4 h-4" />
+                  Download CSV
+                </button>
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}

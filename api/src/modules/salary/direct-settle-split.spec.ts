@@ -265,4 +265,116 @@ describe('SalaryService directSettleStaff (Split & Accrual Sync)', () => {
     expect(totalCollectedAfterSplit).toBe(30000);
     expect(totalAcademyShareAfterSplit).toBe(9000);
   });
+
+  it('allows settling new month accruals even when prior months have higher settled payouts', async () => {
+    // Prior month (Nov) settled payout of ₹10,000
+    ledgerStore.push({
+      id: 'sl-nov-1',
+      userId: staffId,
+      compensationModel: 'REVENUE_SHARING',
+      payPeriod: '2026-11',
+      earnedAmount: new Decimal(10000),
+      collectedAmount: new Decimal(10000),
+      staffPoolAmount: new Decimal(10000),
+      academyShareAmount: new Decimal(0),
+      status: 'PAID',
+      isReversed: false,
+      createdAt: new Date('2026-11-28T10:00:00Z'),
+    });
+
+    // Current month (Dec) half-month paid accrual of ₹625
+    accrualStore.push({
+      id: 'accr-dec-1',
+      staffId,
+      payPeriod: '2026-12',
+      type: 'ACCRUAL',
+      amount: new Decimal(625),
+      studentFeePaid: new Decimal(2500),
+    });
+
+    const decRes = await salaryService.directSettleStaff(
+      { staffId, amount: 625, month: '2026-12', paymentMethod: 'UPI' },
+      actorId,
+    );
+
+    expect(decRes.settledAmount).toBe(625);
+    expect(decRes.remainingPending).toBe(0);
+  });
+
+  it('calculatePaymentSalaryRevenue splits % directly on student half-month paid amount across subject faculty', async () => {
+    const paymentRecord: any = {
+      id: 'pay-half-1',
+      receiptNumber: 'RCP-HALF-001',
+      status: 'COMPLETED',
+      amount: new Decimal(2500),
+      paidAt: new Date('2026-12-10T10:00:00Z'),
+      student: {
+        id: 'stu-1',
+        batchEnrollments: [
+          { isActive: true, batchId: 'b-12', subjectId: 'sub-phy', batch: { classId: 'cls-12' } },
+          { isActive: true, batchId: 'b-12', subjectId: 'sub-chem', batch: { classId: 'cls-12' } },
+          { isActive: true, batchId: 'b-12', subjectId: 'sub-math', batch: { classId: 'cls-12' } },
+        ],
+      },
+      allocations: [
+        {
+          id: 'alloc-1',
+          allocatedAmount: new Decimal(2500),
+          invoice: {
+            id: 'inv-1',
+            classId: 'cls-12',
+            billingPeriod: 'December 2026',
+            totalAmount: new Decimal(5000),
+            discountAmount: new Decimal(0),
+            lines: [
+              { classId: 'cls-12', subjectId: 'sub-phy', amount: new Decimal(1666.67) },
+              { classId: 'cls-12', subjectId: 'sub-chem', amount: new Decimal(1666.67) },
+              { classId: 'cls-12', subjectId: 'sub-math', amount: new Decimal(1666.66) },
+            ],
+          },
+        },
+      ],
+    };
+
+    const tiered25Rule = JSON.stringify({
+      mode: 'STUDENT_TIER_BASED',
+      config: {
+        allSubjects: { type: 'PERCENTAGE', value: 25 },
+        twoSubjects: { type: 'PERCENTAGE', value: 35 },
+        singleSubject: { type: 'PERCENTAGE', value: 70 },
+        percentageBasis: 'PAID_AMOUNT',
+      },
+    });
+
+    mockPrisma.academySalaryConfig = {
+      findFirst: jest.fn().mockResolvedValue({
+        defaultStaffPoolRate: new Decimal(70),
+        defaultAcademyShareRate: new Decimal(30),
+      }),
+    };
+    mockPrisma.staffSalaryLedger.findFirst = jest.fn().mockResolvedValue(null);
+    mockPrisma.payment = {
+      findUnique: jest.fn().mockResolvedValue(paymentRecord),
+    };
+    mockPrisma.subject = {
+      count: jest.fn().mockResolvedValue(3),
+    };
+    mockPrisma.staffCourseAssignment = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 'as-phy', userId: 't-phy', classId: 'cls-12', subjectId: 'sub-phy', batchId: null, compensationRule: tiered25Rule, staffSharePercentage: new Decimal(25) },
+        { id: 'as-chem', userId: 't-chem', classId: 'cls-12', subjectId: 'sub-chem', batchId: null, compensationRule: tiered25Rule, staffSharePercentage: new Decimal(25) },
+        { id: 'as-math', userId: 't-math', classId: 'cls-12', subjectId: 'sub-math', batchId: null, compensationRule: tiered25Rule, staffSharePercentage: new Decimal(25) },
+      ]),
+    };
+
+    const result = await salaryService.calculatePaymentSalaryRevenue('pay-half-1');
+    expect(result.createdLedgerEntries).toHaveLength(3);
+
+    // Each of the 3 teachers receives 25% of the ₹2,500 half-month paid amount = ₹625
+    expect(ledgerStore.map((l) => ({ userId: l.userId, earned: Number(l.earnedAmount), payPeriod: l.payPeriod }))).toEqual([
+      { userId: 't-phy', earned: 625, payPeriod: '2026-12' },
+      { userId: 't-chem', earned: 625, payPeriod: '2026-12' },
+      { userId: 't-math', earned: 625, payPeriod: '2026-12' },
+    ]);
+  });
 });

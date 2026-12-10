@@ -158,7 +158,11 @@ export function parseStaffSettlementRule(
         mode: 'REVENUE_SHARE_PERCENTAGE',
         displayText: `${share}% Revenue Share`,
         badgeText: `${share}% Pool`,
-        config: { mode: 'REVENUE_SHARE_PERCENTAGE', staffSharePercentage: share },
+        config: {
+          mode: 'REVENUE_SHARE_PERCENTAGE',
+          staffSharePercentage: share,
+          percentageBasis: cfg.percentageBasis,
+        },
       };
     }
   }
@@ -253,6 +257,7 @@ export function calculateStaffSettlement(
         perStudentAmount: parsedRule.perStudentAmount,
         staffSharePercentage: parsedRule.staffSharePercentage,
         customFallbackTier: parsedRule.customFallbackTier,
+        percentageBasis: parsedRule.percentageBasis,
       },
     };
   }
@@ -269,6 +274,7 @@ export function calculateStaffSettlement(
   let staffPoolAmount: Decimal = new Decimal(0);
   let effectiveTier: StudentTier = normalizedTier;
   let ruleApplied = '';
+  let isPercentageCalculation = false;
 
   if (validRule.mode === 'STUDENT_TIER_BASED') {
     // Check CUSTOM tier handling
@@ -305,6 +311,7 @@ export function calculateStaffSettlement(
       ruleApplied = `FIXED_AMOUNT_${effectiveTier}_${targetTierConfig.value}`;
     } else {
       // PERCENTAGE mode
+      isPercentageCalculation = true;
       const rate = new Decimal(targetTierConfig.value);
       staffPoolAmount = collectedAmount.mul(rate).div(100);
       ruleApplied = `PERCENTAGE_${effectiveTier}_${rate.toFixed(1)}%`;
@@ -316,11 +323,13 @@ export function calculateStaffSettlement(
     staffPoolAmount = new Decimal(config.perStudentAmount);
     ruleApplied = `PER_STUDENT_FIXED_${config.perStudentAmount}`;
   } else if (validRule.mode === 'REVENUE_SHARE_PERCENTAGE') {
+    isPercentageCalculation = true;
     const share = config.staffSharePercentage ?? numericDefaultRate;
     staffPoolAmount = collectedAmount.mul(new Decimal(share)).div(100);
     ruleApplied = `REVENUE_SHARE_${share}%`;
   } else {
     // LEGACY fallback
+    isPercentageCalculation = true;
     staffPoolAmount = collectedAmount.mul(new Decimal(numericDefaultRate)).div(100);
     ruleApplied = `LEGACY_${numericDefaultRate}%`;
   }
@@ -342,11 +351,13 @@ export function calculateStaffSettlement(
   staffPoolRate = staffPoolRate.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   const academyShareRate = Decimal.max(new Decimal(0), new Decimal(100).sub(staffPoolRate)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
-  // realizedAmount (display only) = staffPoolAmount × (collected / studentFee) clamped to [0, staffPoolAmount]
+  // realizedAmount (display only) = for PAID_AMOUNT % rules, staffPoolAmount is already computed from collectedAmount
   let realizedAmount = new Decimal(0);
   const effectiveStudentFee = studentFee ? new Decimal(studentFee) : null;
 
-  if (effectiveStudentFee && effectiveStudentFee.gt(0)) {
+  if (isPercentageCalculation && config.percentageBasis !== 'BILLED_AMOUNT') {
+    realizedAmount = staffPoolAmount;
+  } else if (effectiveStudentFee && effectiveStudentFee.gt(0)) {
     const ratio = collectedAmount.div(effectiveStudentFee);
     realizedAmount = staffPoolAmount.mul(ratio);
   } else {

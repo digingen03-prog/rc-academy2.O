@@ -27,6 +27,7 @@ import {
   UpdateCourseFeeConfigDto,
   CreateCourseInvoiceDto,
   ApplyFeeAdjustmentDto,
+  SkipStudentFeeDto,
 } from './dto/course-fee.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -177,6 +178,26 @@ export class FeesController {
     @Query('billingCycle') billingCycle?: string,
   ) {
     return this.feesService.getStudentFeeAccount(studentId, billingCycle);
+  }
+
+  @Post('students/:studentId/skip')
+  @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
+  async skipStudentFee(
+    @Param('studentId') studentId: string,
+    @Body() dto: SkipStudentFeeDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.feesService.skipStudentFee(studentId, dto, actorId);
+  }
+
+  @Delete('students/:studentId/skip')
+  @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
+  async restoreSkippedStudentFee(
+    @Param('studentId') studentId: string,
+    @Query('billingCycle') billingCycle: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.feesService.restoreSkippedStudentFee(studentId, billingCycle, actorId);
   }
 
   // ----------------------------------------------------

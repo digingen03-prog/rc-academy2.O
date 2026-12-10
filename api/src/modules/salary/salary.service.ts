@@ -22,6 +22,7 @@ import {
 import {
   calculateStaffSettlement,
   calculateMonthlySalaryProration,
+  parseStaffSettlementRule,
   resolveStudentFeeForTier,
   StudentTier,
 } from '../staff/staff-settlement.helper';
@@ -31,6 +32,88 @@ export class SalaryService {
   private readonly logger = new Logger(SalaryService.name);
 
   constructor(private readonly prisma: PrismaService) {}
+
+  private usesPaidAmountPercentageBasis(
+    compensationRule: unknown,
+    tier?: string | null,
+    fallbackShare: number = 70,
+  ): boolean {
+    if (!compensationRule) return false;
+    const parsed = parseStaffSettlementRule(compensationRule, fallbackShare);
+    const cfg = parsed.config;
+    if (cfg?.percentageBasis === 'BILLED_AMOUNT') return false;
+    if (parsed.mode === 'REVENUE_SHARE_PERCENTAGE' || parsed.mode === 'LEGACY') return true;
+    if (parsed.mode !== 'STUDENT_TIER_BASED' || !cfg) return false;
+    const normalized =
+      tier === 'TWO_SUBJECTS' ? 'TWO_SUBJECTS' : tier === 'SINGLE' || tier === 'SINGLE_SUBJECT' ? 'SINGLE' : 'ALL';
+    if (normalized === 'ALL') return cfg.allSubjects?.type === 'PERCENTAGE';
+    if (normalized === 'TWO_SUBJECTS') return cfg.twoSubjects?.type === 'PERCENTAGE';
+    return cfg.singleSubject?.type === 'PERCENTAGE';
+  }
+
+  private resolvePayPeriod(paidAt?: Date | string | null, billingPeriod?: string | null): string {
+    const bp = String(billingPeriod || '').trim();
+    const ymMatch = bp.match(/^(\d{4})-(\d{2})$/);
+    if (ymMatch) return `${ymMatch[1]}-${ymMatch[2]}`;
+
+    if (bp) {
+      const parsedBp = new Date(bp);
+      if (!Number.isNaN(parsedBp.getTime())) {
+        return `${parsedBp.getFullYear()}-${String(parsedBp.getMonth() + 1).padStart(2, '0')}`;
+      }
+    }
+
+    const d = paidAt ? new Date(paidAt) : new Date();
+    const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+    return `${valid.getFullYear()}-${String(valid.getMonth() + 1).padStart(2, '0')}`;
+  }
+
+  private doesLedgerMatchPeriod(ledger: { payPeriod?: string | null; createdAt?: Date | string | null }, targetMonth: string): boolean {
+    if (ledger.payPeriod) {
+      return ledger.payPeriod === targetMonth;
+    }
+    if (!ledger.createdAt) return false;
+    const d = new Date(ledger.createdAt);
+    if (Number.isNaN(d.getTime())) return false;
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return ym === targetMonth;
+  }
+
+  private getRealizedAccrualAmount(accrual: any, feeConfigs: any[]): number {
+    const amt = Number(accrual?.amount || 0);
+    if (!accrual?.assignment) {
+      return amt;
+    }
+    const isPaidPct = this.usesPaidAmountPercentageBasis(
+      accrual.assignment?.compensationRule,
+      accrual.tier,
+      Number(accrual.assignment?.staffSharePercentage ?? 70),
+    );
+    if (isPaidPct) {
+      return amt;
+    }
+    let studentFee = 0;
+    if (accrual.invoice && accrual.invoice.status !== 'CANCELLED') {
+      studentFee = Math.max(
+        0,
+        Number(accrual.invoice.totalAmount || 0) - Number(accrual.invoice.discountAmount || 0),
+      );
+    }
+    if (studentFee <= 0) {
+      studentFee = resolveStudentFeeForTier(
+        feeConfigs,
+        accrual.assignment?.classId,
+        accrual.tier,
+        accrual.assignment?.subjectId,
+      );
+    }
+    const paid = Number(accrual.studentFeePaid || 0);
+    if (studentFee > 0) {
+      const ratio = Math.min(1, Math.max(0, paid / studentFee));
+      return Math.min(amt, Math.round(amt * ratio * 100) / 100);
+    }
+    return Math.min(amt, paid);
+  }
 
   // ==========================================
   // CONFIGURATION
@@ -638,21 +721,35 @@ export class SalaryService {
       return { createdLedgerEntries, createdExceptions };
     }
 
+    const feeConfigs = (db as any).courseFeeConfig?.findMany
+      ? await (db as any).courseFeeConfig.findMany({ where: { isActive: true } })
+      : [];
+
     for (const alloc of payment.allocations) {
-      const allocatedAmount = alloc.allocatedAmount;
+      const allocatedAmount = new Decimal(alloc.allocatedAmount);
       if (allocatedAmount.lte(0)) continue;
 
       const invoice = alloc.invoice;
       const lines = invoice?.lines || [];
+      const allocPayPeriod = this.resolvePayPeriod(payment.paidAt, invoice?.billingPeriod);
+      const invoiceNetAmount = invoice
+        ? Math.max(0, Number(invoice.totalAmount || 0) - Number(invoice.discountAmount || 0))
+        : 0;
 
       // Determine eligible course/class & subject from invoice lines or student batch enrollment
-      let matchedLines = lines.filter((l) => l.classId || l.subjectId);
+      const matchedLines = lines.filter((l) => l.classId || l.subjectId);
+      const classAllocationBuckets = new Map<
+        string,
+        { classAllocatedAmount: Decimal; explicitSubjectIds: Set<string>; batchId?: string | null }
+      >();
 
-      // If lines don't have explicit classId, fall back to student's active batch enrollments
       if (matchedLines.length === 0) {
-        const studentEnrollment = payment.student.batchEnrollments[0];
-        if (!studentEnrollment) {
-          // No active enrollment found for student -> log exception
+        const fallbackEnrollment = payment.student.batchEnrollments.find(
+          (be) => !invoice?.classId || be.batch?.classId === invoice.classId,
+        ) || payment.student.batchEnrollments[0];
+
+        const resolvedClassId = invoice?.classId || fallbackEnrollment?.batch?.classId;
+        if (!resolvedClassId) {
           const exc = await db.paymentRevenueException.create({
             data: {
               paymentId: payment.id,
@@ -666,15 +763,103 @@ export class SalaryService {
           continue;
         }
 
-        const classId = studentEnrollment.batch.classId;
-        const batchId = studentEnrollment.batchId;
+        const explicitSubjectIds = new Set<string>();
+        if (invoice?.subjectId) explicitSubjectIds.add(invoice.subjectId);
+        classAllocationBuckets.set(resolvedClassId, {
+          classAllocatedAmount: allocatedAmount,
+          explicitSubjectIds,
+          batchId: invoice?.batchId || fallbackEnrollment?.batchId || null,
+        });
+      } else {
+        const totalLineAmount = matchedLines.reduce(
+          (sum, l) => sum.add(l.amount || 0),
+          new Decimal(0),
+        );
+        const classLineSums = new Map<
+          string,
+          { lineSum: Decimal; lineCount: number; explicitSubjectIds: Set<string> }
+        >();
 
-        // Find active teaching assignments for this class & batch for REVENUE_SHARING faculty
-        const assignments = await db.staffCourseAssignment.findMany({
+        for (const line of matchedLines) {
+          const fallbackEnroll = payment.student.batchEnrollments.find(
+            (be) => !line.subjectId || be.subjectId === line.subjectId,
+          );
+          const resolvedClassId =
+            line.classId || invoice?.classId || fallbackEnroll?.batch?.classId;
+          if (!resolvedClassId) continue;
+
+          if (!classLineSums.has(resolvedClassId)) {
+            classLineSums.set(resolvedClassId, {
+              lineSum: new Decimal(0),
+              lineCount: 0,
+              explicitSubjectIds: new Set<string>(),
+            });
+          }
+          const bucket = classLineSums.get(resolvedClassId)!;
+          bucket.lineSum = bucket.lineSum.add(line.amount || 0);
+          bucket.lineCount += 1;
+          if (line.subjectId) bucket.explicitSubjectIds.add(line.subjectId);
+        }
+
+        for (const [clsId, bucket] of classLineSums.entries()) {
+          const classAmount =
+            totalLineAmount.gt(0)
+              ? allocatedAmount.mul(bucket.lineSum).div(totalLineAmount)
+              : allocatedAmount.div(classLineSums.size);
+          classAllocationBuckets.set(clsId, {
+            classAllocatedAmount: classAmount,
+            explicitSubjectIds: bucket.explicitSubjectIds,
+            batchId: invoice?.batchId || null,
+          });
+        }
+      }
+
+      for (const [classId, bucket] of classAllocationBuckets.entries()) {
+        const classAllocatedAmount = bucket.classAllocatedAmount;
+        if (classAllocatedAmount.lte(0)) continue;
+
+        const studentClassEnrollments = payment.student.batchEnrollments.filter(
+          (be) => be.batch?.classId === classId && be.isActive !== false,
+        );
+        const studentBatchIds = new Set(
+          studentClassEnrollments.map((be) => be.batchId).filter(Boolean),
+        );
+        if (bucket.batchId) studentBatchIds.add(bucket.batchId);
+
+        const studentSubjectIds = new Set(
+          studentClassEnrollments.map((be) => be.subjectId).filter(Boolean) as string[],
+        );
+        const hasAllSubjectsBatch = studentClassEnrollments.some((be) => !be.subjectId);
+
+        const totalClassSubjectsCount = await db.subject.count({
+          where: { classId },
+        });
+        const effectiveSubjectIds =
+          bucket.explicitSubjectIds.size > 0 &&
+          (studentSubjectIds.size === 0 || bucket.explicitSubjectIds.size <= studentSubjectIds.size)
+            ? bucket.explicitSubjectIds
+            : studentSubjectIds;
+        const studentSubCount = effectiveSubjectIds.size;
+
+        let studentTier: 'ALL' | 'TWO_SUBJECTS' | 'SINGLE_SUBJECT' = 'ALL';
+        if (hasAllSubjectsBatch && bucket.explicitSubjectIds.size === 0) {
+          studentTier = 'ALL';
+        } else if (totalClassSubjectsCount > 0 && studentSubCount >= totalClassSubjectsCount) {
+          studentTier = 'ALL';
+        } else if (studentSubCount >= 3) {
+          studentTier = 'ALL';
+        } else if (studentSubCount === 2) {
+          studentTier = 'TWO_SUBJECTS';
+        } else if (studentSubCount === 1) {
+          studentTier = 'SINGLE_SUBJECT';
+        } else {
+          studentTier = 'ALL';
+        }
+
+        const candidateAssignments = await db.staffCourseAssignment.findMany({
           where: {
             classId,
             isActive: true,
-            OR: [{ batchId }, { batchId: null }],
             user: {
               compensationModel: 'REVENUE_SHARING',
             },
@@ -686,12 +871,34 @@ export class SalaryService {
           },
         });
 
+        const assignments = candidateAssignments.filter((assign) => {
+          if (assign.batchId && studentBatchIds.size > 0 && !studentBatchIds.has(assign.batchId)) {
+            return false;
+          }
+          if (
+            assign.subjectId &&
+            !hasAllSubjectsBatch &&
+            effectiveSubjectIds.size > 0 &&
+            !effectiveSubjectIds.has(assign.subjectId)
+          ) {
+            return false;
+          }
+          if (
+            assign.subjectId &&
+            bucket.explicitSubjectIds.size > 0 &&
+            !bucket.explicitSubjectIds.has(assign.subjectId)
+          ) {
+            return false;
+          }
+          return true;
+        });
+
         if (assignments.length === 0) {
           const exc = await db.paymentRevenueException.create({
             data: {
               paymentId: payment.id,
               receiptNumber: payment.receiptNumber,
-              unallocatedAmount: allocatedAmount,
+              unallocatedAmount: classAllocatedAmount.toDecimalPlaces(2),
               reason: `NO_ACTIVE_STAFF_ASSIGNMENT_FOR_CLASS_${classId}`,
               status: 'PENDING',
             },
@@ -700,38 +907,45 @@ export class SalaryService {
           continue;
         }
 
-        // Split staff pool evenly among active assignments
-        const poolFraction = allocatedAmount.div(assignments.length);
-
-        // Determine student's enrolled subject count / tier for this class
-        const totalClassSubjectsCount = await db.subject.count({
-          where: { classId },
-        });
-        const studentClassEnrollments = payment.student.batchEnrollments.filter(
-          (be) => be.batch?.classId === classId && be.isActive !== false,
-        );
-        const studentSubCount = studentClassEnrollments.filter((be) => be.subjectId).length;
-
-        let studentTier: 'ALL' | 'TWO_SUBJECTS' | 'SINGLE_SUBJECT' = 'ALL';
-        if (totalClassSubjectsCount > 0 && studentSubCount >= totalClassSubjectsCount) {
-          studentTier = 'ALL';
-        } else if (studentSubCount === 2) {
-          studentTier = 'TWO_SUBJECTS';
-        } else if (studentSubCount === 1) {
-          studentTier = 'SINGLE_SUBJECT';
-        } else if (studentClassEnrollments.length >= 3 || studentSubCount >= 3) {
-          studentTier = 'ALL';
-        } else {
-          studentTier = 'ALL';
-        }
-
         for (const assign of assignments) {
+          const catalogFee = resolveStudentFeeForTier(
+            feeConfigs,
+            classId,
+            studentTier,
+            assign.subjectId,
+          );
+          const effectiveStudentFee = invoiceNetAmount > 0 ? invoiceNetAmount : catalogFee;
+
           const calc = calculateStaffSettlement({
             compensationRule: assign.compensationRule,
             defaultStaffRate: assign.staffSharePercentage || defaultStaffRate,
-            collectedAmount: poolFraction,
+            collectedAmount: classAllocatedAmount,
             studentTier,
+            studentFee: effectiveStudentFee > 0 ? new Decimal(effectiveStudentFee) : undefined,
           });
+
+          const isPaidPct = this.usesPaidAmountPercentageBasis(
+            assign.compensationRule,
+            studentTier,
+            Number(assign.staffSharePercentage ?? defaultStaffRate),
+          );
+          const earnedAmount = (
+            isPaidPct ? calc.staffPoolAmount : calc.realizedAmount
+          ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+          const academyShareAmount = Decimal.max(
+            new Decimal(0),
+            classAllocatedAmount.sub(earnedAmount),
+          ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+          const staffPoolRate = classAllocatedAmount.gt(0)
+            ? Decimal.min(
+                new Decimal(100),
+                earnedAmount.mul(100).div(classAllocatedAmount),
+              ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            : calc.staffPoolRate;
+          const academyShareRate = Decimal.max(
+            new Decimal(0),
+            new Decimal(100).sub(staffPoolRate),
+          ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
           const entry = await db.staffSalaryLedger.create({
             data: {
@@ -742,103 +956,19 @@ export class SalaryService {
               subjectId: assign.subjectId || null,
               paymentId: payment.id,
               paymentAllocationId: alloc.id,
+              payPeriod: allocPayPeriod,
               receiptNumber: payment.receiptNumber,
-              collectedAmount: poolFraction.toDecimalPlaces(2),
-              staffPoolRate: calc.staffPoolRate,
-              academyShareRate: calc.academyShareRate,
-              academyShareAmount: calc.academyShareAmount,
-              staffPoolAmount: calc.staffPoolAmount,
-              earnedAmount: calc.earnedAmount,
+              collectedAmount: classAllocatedAmount.toDecimalPlaces(2),
+              staffPoolRate,
+              academyShareRate,
+              academyShareAmount,
+              staffPoolAmount: earnedAmount,
+              earnedAmount,
               ruleApplied: calc.ruleApplied,
               status: 'ACCRUED',
             },
           });
           createdLedgerEntries.push(entry);
-        }
-      } else {
-        // Multi-line invoice with explicit course/subject breakdown
-        const totalLineAmount = matchedLines.reduce(
-          (sum, l) => sum.add(l.amount),
-          new Decimal(0),
-        );
-
-        for (const line of matchedLines) {
-          // Weight proportion of this line within allocation
-          const lineFraction = totalLineAmount.gt(0)
-            ? allocatedAmount.mul(line.amount).div(totalLineAmount)
-            : allocatedAmount.div(matchedLines.length);
-
-          const whereAssignment: any = {
-            isActive: true,
-            user: {
-              compensationModel: 'REVENUE_SHARING',
-            },
-          };
-          if (line.classId) whereAssignment.classId = line.classId;
-          if (line.subjectId) whereAssignment.subjectId = line.subjectId;
-
-          const assignments = await db.staffCourseAssignment.findMany({
-            where: whereAssignment,
-            include: { user: true, class: true, subject: true },
-          });
-
-          if (assignments.length === 0) {
-            const exc = await db.paymentRevenueException.create({
-              data: {
-                paymentId: payment.id,
-                receiptNumber: payment.receiptNumber,
-                unallocatedAmount: lineFraction.toDecimalPlaces(2),
-                reason: `NO_STAFF_FOR_LINE_CLASS_${line.classId || 'ANY'}_SUBJECT_${line.subjectId || 'ANY'}`,
-                status: 'PENDING',
-              },
-            });
-            createdExceptions.push(exc);
-            continue;
-          }
-
-          // Determine tier for this line
-          let lineTier: 'ALL' | 'TWO_SUBJECTS' | 'SINGLE_SUBJECT' = 'ALL';
-          if (matchedLines.length === 1 && line.subjectId) {
-            lineTier = 'SINGLE_SUBJECT';
-          } else if (matchedLines.length === 2) {
-            lineTier = 'TWO_SUBJECTS';
-          } else if (matchedLines.length >= 3) {
-            lineTier = 'ALL';
-          } else if (line.subjectId) {
-            lineTier = 'SINGLE_SUBJECT';
-          }
-
-          const splitPerTeacher = lineFraction.div(assignments.length);
-          for (const assign of assignments) {
-            const calc = calculateStaffSettlement({
-              compensationRule: assign.compensationRule,
-              defaultStaffRate: assign.staffSharePercentage || defaultStaffRate,
-              collectedAmount: splitPerTeacher,
-              studentTier: lineTier,
-            });
-
-            const entry = await db.staffSalaryLedger.create({
-              data: {
-                userId: assign.userId,
-                compensationModel: 'REVENUE_SHARING',
-                assignmentId: assign.id,
-                classId: assign.classId,
-                subjectId: assign.subjectId || null,
-                paymentId: payment.id,
-                paymentAllocationId: alloc.id,
-                receiptNumber: payment.receiptNumber,
-                collectedAmount: splitPerTeacher.toDecimalPlaces(2),
-                staffPoolRate: calc.staffPoolRate,
-                academyShareRate: calc.academyShareRate,
-                academyShareAmount: calc.academyShareAmount,
-                staffPoolAmount: calc.staffPoolAmount,
-                earnedAmount: calc.earnedAmount,
-                ruleApplied: calc.ruleApplied,
-                status: 'ACCRUED',
-              },
-            });
-            createdLedgerEntries.push(entry);
-          }
         }
       }
     }
@@ -1520,11 +1650,23 @@ export class SalaryService {
         type: 'ACCRUAL',
         ...(month === 'ALL' ? {} : { payPeriod: targetMonth }),
       },
+      include: { assignment: true, invoice: true },
     });
+
+    const feeConfigs = (this.prisma as any).courseFeeConfig?.findMany
+      ? await (this.prisma as any).courseFeeConfig.findMany({ where: { isActive: true } })
+      : [];
 
     const userLedgerMap = new Map<
       string,
-      { accrued: Decimal; paid: Decimal; pending: Decimal; count: number; models: Set<string> }
+      {
+        accrued: Decimal;
+        paid: Decimal;
+        pending: Decimal;
+        monthAccrued: Decimal;
+        count: number;
+        models: Set<string>;
+      }
     >();
 
     for (const l of activeLedgers) {
@@ -1533,12 +1675,16 @@ export class SalaryService {
           accrued: new Decimal(0),
           paid: new Decimal(0),
           pending: new Decimal(0),
+          monthAccrued: new Decimal(0),
           count: 0,
           models: new Set(),
         });
       }
       const agg = userLedgerMap.get(l.userId)!;
       agg.accrued = agg.accrued.add(l.earnedAmount);
+      if (month === 'ALL' || this.doesLedgerMatchPeriod(l, targetMonth)) {
+        agg.monthAccrued = agg.monthAccrued.add(l.earnedAmount);
+      }
       agg.count += 1;
       agg.models.add(l.compensationModel);
       if (l.status === 'PAID') {
@@ -1553,6 +1699,7 @@ export class SalaryService {
         accrued: new Decimal(0),
         paid: new Decimal(0),
         pending: new Decimal(0),
+        monthAccrued: new Decimal(0),
         count: 0,
         models: new Set<string>(),
       };
@@ -1563,16 +1710,20 @@ export class SalaryService {
       let daysInMonth = 30;
       let fullSalaryAmount = u.fixedSalaryAmount ? Number(u.fixedSalaryAmount) : 0;
 
-      // Check accrual ledgers and joining date proration
+      // Check realized accrual ledgers for targetMonth vs StaffSalaryLedger for targetMonth
       const userAccruals = activeAccruals.filter((a) => a.staffId === u.id);
       if (userAccruals.length > 0) {
-        const accruedSum = userAccruals.reduce((sum, a) => sum + Number(a.amount || 0), 0);
-        if (accruedSum > agg.accrued.toNumber()) {
-          const diff = new Decimal(accruedSum).sub(agg.accrued);
-          agg.accrued = new Decimal(accruedSum);
+        const realizedSum = userAccruals.reduce(
+          (sum, a) => sum + this.getRealizedAccrualAmount(a, feeConfigs),
+          0,
+        );
+        const periodDiff = Number((realizedSum - agg.monthAccrued.toNumber()).toFixed(2));
+        if (periodDiff > 0) {
+          const diff = new Decimal(periodDiff);
+          agg.accrued = agg.accrued.add(diff);
           agg.pending = agg.pending.add(diff);
         }
-      } else if (agg.accrued.toNumber() === 0 && u.fixedSalaryAmount && Number(u.fixedSalaryAmount) > 0) {
+      } else if (agg.monthAccrued.toNumber() === 0 && u.fixedSalaryAmount && Number(u.fixedSalaryAmount) > 0) {
         const proration = calculateMonthlySalaryProration(
           Number(u.fixedSalaryAmount),
           userJoinDate,
@@ -1706,9 +1857,13 @@ export class SalaryService {
       if (!dto.ledgerIds || dto.ledgerIds.length === 0) {
         const allStaffLedgers = await tx.staffSalaryLedger.findMany({
           where: { userId: dto.staffId, isReversed: false },
-          select: { earnedAmount: true },
+          select: { earnedAmount: true, payPeriod: true, createdAt: true },
         });
-        const ledgerTotal = allStaffLedgers.reduce(
+        const periodStaffLedgers =
+          dto.month === 'ALL'
+            ? allStaffLedgers
+            : allStaffLedgers.filter((l) => this.doesLedgerMatchPeriod(l, targetMonth));
+        const periodLedgerTotal = periodStaffLedgers.reduce(
           (sum, l) => sum.add(l.earnedAmount),
           new Decimal(0),
         );
@@ -1719,16 +1874,20 @@ export class SalaryService {
             type: 'ACCRUAL',
             ...(dto.month === 'ALL' ? {} : { payPeriod: targetMonth }),
           },
-          select: { amount: true },
+          include: { assignment: true, invoice: true },
         });
 
+        const feeConfigs = (tx as any).courseFeeConfig?.findMany
+          ? await (tx as any).courseFeeConfig.findMany({ where: { isActive: true } })
+          : [];
+
         if (accrualRows.length > 0) {
-          const accruedSum = accrualRows.reduce(
-            (sum, a) => sum.add(a.amount || 0),
+          const realizedSum = accrualRows.reduce(
+            (sum, a) => sum.add(this.getRealizedAccrualAmount(a, feeConfigs)),
             new Decimal(0),
           );
-          if (accruedSum.gt(ledgerTotal)) {
-            const diff = accruedSum.sub(ledgerTotal).toDecimalPlaces(2);
+          if (realizedSum.gt(periodLedgerTotal)) {
+            const diff = realizedSum.sub(periodLedgerTotal).toDecimalPlaces(2);
             await tx.staffSalaryLedger.create({
               data: {
                 userId: dto.staffId,
@@ -1748,7 +1907,7 @@ export class SalaryService {
             });
           }
         } else if (
-          ledgerTotal.eq(0) &&
+          periodLedgerTotal.eq(0) &&
           staff.fixedSalaryAmount &&
           Number(staff.fixedSalaryAmount) > 0
         ) {

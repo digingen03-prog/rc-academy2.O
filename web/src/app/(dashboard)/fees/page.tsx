@@ -61,6 +61,7 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronRight,
+  SkipForward,
 } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { Badge } from '@/components/ui/badge';
@@ -162,6 +163,14 @@ export default function FeesPage() {
   const [reminderMessage, setReminderMessage] = useState('');
   const [reminderCopied, setReminderCopied] = useState(false);
   const [reminderTone, setReminderTone] = useState<'GENTLE' | 'URGENT' | 'DETAILED'>('GENTLE');
+
+  // Skip Monthly Fee States
+  const [skipTargetStudent, setSkipTargetStudent] = useState<StudentAccountSummary | null>(null);
+  const [skipReason, setSkipReason] = useState<'CANNOT_PAY' | 'WITHOUT_FEE' | 'OTHER'>('CANNOT_PAY');
+  const [skipNotes, setSkipNotes] = useState('');
+  const [skipSubmitting, setSkipSubmitting] = useState(false);
+  const [skipModalError, setSkipModalError] = useState<string | null>(null);
+  const [restoringSkipId, setRestoringSkipId] = useState<string | null>(null);
 
   // Form States - Course Fee Config
   const [editingConfigId, setEditingConfigId] = useState<string | null>(null);
@@ -962,6 +971,83 @@ export default function FeesPage() {
       setTimeout(() => setReminderCopied(false), 3000);
     } catch {
       alert('Could not copy automatically. Please select text and copy manually.');
+    }
+  };
+
+  // Skip Monthly Fee Helpers
+  const formatSkipReasonLabel = (reason?: string | null) => {
+    if (reason === 'WITHOUT_FEE') return 'Without Fee / Free';
+    if (reason === 'CANNOT_PAY') return 'Cannot Pay';
+    return reason || 'Skipped';
+  };
+
+  const handleOpenSkipModal = (account: StudentAccountSummary) => {
+    setSkipTargetStudent(account);
+    setSkipReason('CANNOT_PAY');
+    setSkipNotes('');
+    setSkipModalError(null);
+  };
+
+  const handleConfirmSkipFee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!skipTargetStudent) return;
+
+    const targetCycle = filterBillingCycle && filterBillingCycle !== 'ALL'
+      ? filterBillingCycle
+      : getCurrentMonthBillingCycle();
+
+    try {
+      setSkipSubmitting(true);
+      setSkipModalError(null);
+      setErrorMsg(null);
+
+      await ApiClient.fetch(`/fees/students/${skipTargetStudent.id}/skip`, {
+        method: 'POST',
+        body: JSON.stringify({
+          billingCycle: targetCycle,
+          reason: skipReason,
+          notes: skipNotes.trim() || undefined,
+        }),
+      });
+
+      setSuccessMsg(
+        `${skipTargetStudent.name} marked as SKIPPED for ${targetCycle}. They will reappear next month for payment collection.`,
+      );
+      setSkipTargetStudent(null);
+      await reloadAll();
+      if (selectedStudentDetail?.student?.id === skipTargetStudent.id) {
+        await handleOpenStudentDetail(skipTargetStudent.id);
+      }
+    } catch (err: any) {
+      setSkipModalError(err.message || 'Failed to skip fee for this billing cycle');
+    } finally {
+      setSkipSubmitting(false);
+    }
+  };
+
+  const handleRestoreSkipFee = async (studentId: string, studentName?: string) => {
+    const targetCycle = filterBillingCycle && filterBillingCycle !== 'ALL'
+      ? filterBillingCycle
+      : getCurrentMonthBillingCycle();
+
+    try {
+      setRestoringSkipId(studentId);
+      setErrorMsg(null);
+      await ApiClient.fetch(
+        `/fees/students/${studentId}/skip?billingCycle=${encodeURIComponent(targetCycle)}`,
+        { method: 'DELETE' },
+      );
+      setSuccessMsg(
+        `Restored monthly fee obligation for ${studentName || 'student'} in ${targetCycle}.`,
+      );
+      await reloadAll();
+      if (selectedStudentDetail?.student?.id === studentId) {
+        await handleOpenStudentDetail(studentId);
+      }
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to restore skipped fee');
+    } finally {
+      setRestoringSkipId(null);
     }
   };
 
@@ -3077,6 +3163,7 @@ export default function FeesPage() {
                   <option value="PAID">Fully Paid</option>
                   <option value="PARTIAL">Partially Paid</option>
                   <option value="UNPAID">Unpaid</option>
+                  <option value="SKIPPED">Skipped (This Month)</option>
                 </select>
 
                 {/* Reset Filters Button */}
@@ -3140,7 +3227,7 @@ export default function FeesPage() {
                           </td>
                           <td className="py-3.5 px-4">
                             <div className="font-bold text-black text-sm">{account.name}</div>
-                            <div className="flex items-center gap-2 mt-0.5">
+                            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                               <span className="font-mono text-[11px] text-[#CC6B00] font-semibold">
                                 {account.studentCode}
                               </span>
@@ -3148,6 +3235,22 @@ export default function FeesPage() {
                                 • {account.admissionNumber}
                               </span>
                             </div>
+                            {account.overallStatus === 'SKIPPED' && account.skippedInfo && (
+                              <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 text-[10px] font-semibold">
+                                <SkipForward className="w-3 h-3" />
+                                <span>
+                                  {formatSkipReasonLabel(account.skippedInfo.reason)} • Will appear next month
+                                </span>
+                              </div>
+                            )}
+                            {account.overallStatus !== 'SKIPPED' && account.previousSkippedInfo && (
+                              <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                <Clock className="w-3 h-3" />
+                                <span>
+                                  Skipped {account.previousSkippedInfo.cycleLabel} ({formatSkipReasonLabel(account.previousSkippedInfo.reason)}) • Ready for Payment
+                                </span>
+                              </div>
+                            )}
                           </td>
 
                           <td className="py-3.5 px-4 max-w-xs">
@@ -3193,6 +3296,8 @@ export default function FeesPage() {
                                       ? 'success'
                                       : displayStatus === 'PARTIAL'
                                       ? 'warning'
+                                      : displayStatus === 'SKIPPED'
+                                      ? 'neutral'
                                       : 'error'
                                   }
                                 >
@@ -3203,50 +3308,85 @@ export default function FeesPage() {
                           </td>
 
                           <td className="py-3.5 px-4 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                            <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                               {account.consolidatedPaid > 0 && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 font-semibold flex items-center gap-1 shadow-xs"
+                                <button
+                                  type="button"
                                   onClick={() => handleDownloadStudentPaidInvoice(account)}
-                                  title="Generate & Download Paid PDF Invoice"
+                                  title="Download Paid PDF Invoice"
+                                  aria-label="Download Paid PDF Invoice"
+                                  className="w-8 h-8 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 inline-flex items-center justify-center transition cursor-pointer shadow-2xs"
                                 >
-                                  <Download className="w-3.5 h-3.5 text-emerald-600" />
-                                  Invoice
-                                </Button>
+                                  <Download className="w-3.5 h-3.5" />
+                                </button>
                               )}
 
-                              {(account.consolidatedBalance > 0 || account.overallStatus === 'UNPAID' || (account.overallStatus as string) === 'OVERDUE') && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100 font-semibold flex items-center gap-1 shadow-xs"
-                                  onClick={() => handleOpenReminderModal(account)}
-                                  title="Generate & Send Payment Reminder Message"
-                                >
-                                  <Bell className="w-3.5 h-3.5 text-amber-600" />
-                                  Reminder
-                                </Button>
-                              )}
+                              {account.overallStatus !== 'SKIPPED' &&
+                                (account.consolidatedBalance > 0 ||
+                                  account.overallStatus === 'UNPAID' ||
+                                  (account.overallStatus as string) === 'OVERDUE') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReminderModal(account)}
+                                    title="Send Payment Reminder"
+                                    aria-label="Send Payment Reminder"
+                                    className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 inline-flex items-center justify-center transition cursor-pointer shadow-2xs"
+                                  >
+                                    <Bell className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
 
-                              <Button
-                                size="sm"
-                                variant="outline"
+                              <button
+                                type="button"
                                 onClick={() => handleOpenStudentDetail(account.id)}
+                                title="Inspect Student Account"
+                                aria-label="Inspect Student Account"
+                                className="w-8 h-8 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-600 hover:text-black inline-flex items-center justify-center transition cursor-pointer shadow-2xs"
                               >
-                                <Eye className="w-3.5 h-3.5 text-neutral-600" />
-                                Inspect
-                              </Button>
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
 
-                              {account.consolidatedBalance > 0 && (
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  onClick={() => handleOpenPaymentModalForStudent(account.id)}
+                              {account.overallStatus === 'SKIPPED' ? (
+                                <button
+                                  type="button"
+                                  disabled={restoringSkipId === account.id}
+                                  onClick={() => handleRestoreSkipFee(account.id, account.name)}
+                                  title="Restore Skipped Month Fee"
+                                  aria-label="Restore Skipped Month Fee"
+                                  className="w-8 h-8 rounded-lg border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 inline-flex items-center justify-center transition cursor-pointer disabled:opacity-50 shadow-2xs"
                                 >
-                                  Collect
-                                </Button>
+                                  <RotateCcw
+                                    className={`w-3.5 h-3.5 ${
+                                      restoringSkipId === account.id ? 'animate-spin' : ''
+                                    }`}
+                                  />
+                                </button>
+                              ) : (
+                                <>
+                                  {account.consolidatedPaid <= 0 &&
+                                    filterBillingCycle &&
+                                    filterBillingCycle !== 'ALL' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenSkipModal(account)}
+                                        title="Skip This Month (Cannot Pay / Without Fee)"
+                                        aria-label="Skip This Month"
+                                        className="w-8 h-8 rounded-lg border border-neutral-200 bg-white hover:bg-purple-50 hover:border-purple-300 text-neutral-600 hover:text-purple-700 inline-flex items-center justify-center transition cursor-pointer shadow-2xs"
+                                      >
+                                        <SkipForward className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+
+                                  {account.consolidatedBalance > 0 && (
+                                    <Button
+                                      size="sm"
+                                      variant="primary"
+                                      onClick={() => handleOpenPaymentModalForStudent(account.id)}
+                                    >
+                                      {account.previousSkippedInfo ? 'Approve & Pay' : 'Collect'}
+                                    </Button>
+                                  )}
+                                </>
                               )}
                             </div>
                           </td>
@@ -4854,6 +4994,7 @@ export default function FeesPage() {
                       if (filteredEligibleStudents.length > 0) {
                         const catalogFees = { allFee, twoFee, singleFee };
                         filteredEligibleStudents.forEach((st) => {
+                          if (st.overallStatus === 'SKIPPED') return;
                           const { tierKey, stStaffShare, realizedSt } = computeStudentRulePayout(
                             st,
                             as,
@@ -5776,6 +5917,25 @@ export default function FeesPage() {
                     >
                       <Download className="w-4 h-4 text-emerald-600" />
                       Download Paid Invoice (PDF)
+                    </Button>
+                  )}
+
+                  {selectedStudentDetail.consolidatedAccount.overallStatus === 'SKIPPED' && (
+                    <Button
+                      variant="outline"
+                      disabled={restoringSkipId === selectedStudentDetail.student.id}
+                      className="border-purple-300 text-purple-800 bg-purple-50 hover:bg-purple-100 font-semibold flex items-center gap-1.5"
+                      onClick={() =>
+                        handleRestoreSkipFee(
+                          selectedStudentDetail.student.id,
+                          selectedStudentDetail.student.name,
+                        )
+                      }
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      {restoringSkipId === selectedStudentDetail.student.id
+                        ? 'Restoring...'
+                        : 'Restore Skipped Month Fee'}
                     </Button>
                   )}
 
@@ -9709,6 +9869,117 @@ export default function FeesPage() {
               </Button>
             </div>
           </form>
+        </Modal>
+
+        {/* MODAL: SKIP STUDENT MONTHLY FEE (CANNOT PAY / WITHOUT FEE) */}
+        <Modal
+          isOpen={!!skipTargetStudent}
+          onClose={() => !skipSubmitting && setSkipTargetStudent(null)}
+          title={`Skip Monthly Fee: ${skipTargetStudent?.name || ''}`}
+          description="Exempt or defer this month's fee; the student will reappear next month for payment collection."
+          maxWidth="md"
+        >
+          {skipTargetStudent && (
+            <form onSubmit={handleConfirmSkipFee} className="space-y-4">
+              <div className="p-3.5 bg-purple-50/70 border border-purple-200 rounded-xl space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-neutral-900">{skipTargetStudent.name}</span>
+                  <span className="font-mono text-purple-800 font-semibold">
+                    {skipTargetStudent.studentCode}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-neutral-600">
+                  <span>
+                    Billing Month:{' '}
+                    <strong className="text-neutral-900">
+                      {filterBillingCycle && filterBillingCycle !== 'ALL'
+                        ? filterBillingCycle
+                        : getCurrentMonthBillingCycle()}
+                    </strong>
+                  </span>
+                  <span className="font-mono font-bold text-[#CC6B00]">
+                    Current Due: ₹{skipTargetStudent.consolidatedBalance.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-neutral-700">
+                  Skip Reason *
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    { value: 'CANNOT_PAY', label: 'Cannot Pay' },
+                    { value: 'WITHOUT_FEE', label: 'Without Fee (Free)' },
+                    { value: 'OTHER', label: 'Other' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setSkipReason(opt.value as any)}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                        skipReason === opt.value
+                          ? 'bg-purple-700 text-white border-purple-700'
+                          : 'bg-white text-neutral-700 border-neutral-200 hover:bg-purple-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Remarks / Approval Note (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={skipNotes}
+                  onChange={(e) => setSkipNotes(e.target.value)}
+                  placeholder="e.g. Parent requested extension / full fee exemption for this month"
+                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-xl focus:outline-none focus:border-purple-600"
+                />
+              </div>
+
+              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900">
+                This marks{' '}
+                <strong>
+                  {filterBillingCycle && filterBillingCycle !== 'ALL'
+                    ? filterBillingCycle
+                    : getCurrentMonthBillingCycle()}
+                </strong>{' '}
+                as <strong>SKIPPED (₹0 due)</strong>. Next month, {skipTargetStudent.name} will automatically appear again as <strong>UNPAID</strong> ready for payment approval/collection.
+              </div>
+
+              {skipModalError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{skipModalError}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setSkipTargetStudent(null)}
+                  disabled={skipSubmitting}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={skipSubmitting}
+                  className="flex items-center gap-1.5 bg-purple-700 hover:bg-purple-800"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>{skipSubmitting ? 'Skipping...' : 'Confirm Skip Month'}</span>
+                </Button>
+              </div>
+            </form>
+          )}
         </Modal>
       </ResponsivePageContainer>
     </>

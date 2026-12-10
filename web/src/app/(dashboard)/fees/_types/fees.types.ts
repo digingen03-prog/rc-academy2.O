@@ -37,6 +37,22 @@ export interface DashboardKpis {
   activeFeeRulesCount?: number;
 }
 
+export interface StudentFeeSkipInfo {
+  id: string;
+  payPeriod: string;
+  cycleLabel: string;
+  reason: string;
+  notes?: string | null;
+  skippedAt?: string;
+}
+
+export interface PreviousSkippedInfo {
+  payPeriod: string;
+  cycleLabel: string;
+  reason: string;
+  notes?: string | null;
+}
+
 export interface StudentAccountSummary {
   id: string;
   studentCode: string;
@@ -57,7 +73,9 @@ export interface StudentAccountSummary {
   consolidatedPaid: number;
   consolidatedBalance: number;
   consolidatedDiscounts: number;
-  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID';
+  overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'SKIPPED';
+  skippedInfo?: StudentFeeSkipInfo | null;
+  previousSkippedInfo?: PreviousSkippedInfo | null;
 }
 
 export interface CourseFeeDetail {
@@ -155,7 +173,9 @@ export interface StudentDetailedAccount {
     consolidatedNetPayable: number;
     consolidatedPaid: number;
     consolidatedBalance: number;
-    overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID';
+    overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'SKIPPED';
+    skippedInfo?: StudentFeeSkipInfo | null;
+    previousSkippedInfo?: PreviousSkippedInfo | null;
   };
 }
 

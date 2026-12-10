@@ -371,5 +371,45 @@ describe('StaffSettlementHelper Unit Tests', () => {
     expect(singleRes.staffPoolAmount.toNumber()).toBe(660);
     expect(singleRes.ruleApplied).toBe('PERCENTAGE_SINGLE_66.0%');
   });
+
+  // T13: Half-month partial payment (₹2,500 of ₹5,000) splits directly based on paid amount %
+  it('T13: half-month partial payment with PAID_AMOUNT % splits on student paid amount with full realization', () => {
+    const paidPctRule: CompensationRule = {
+      mode: 'STUDENT_TIER_BASED',
+      config: {
+        allSubjects: { type: 'PERCENTAGE', value: 25 },
+        twoSubjects: { type: 'PERCENTAGE', value: 35 },
+        singleSubject: { type: 'PERCENTAGE', value: 70 },
+        percentageBasis: 'PAID_AMOUNT',
+      },
+    };
+
+    const halfMonthRes = calculateStaffSettlement({
+      compensationRule: paidPctRule,
+      studentTier: 'ALL',
+      studentFee: new Decimal(5000),
+      collectedAmount: new Decimal(2500),
+    });
+
+    // 25% of ₹2,500 paid = ₹625, already fully realized on the paid portion
+    expect(halfMonthRes.staffPoolAmount.toNumber()).toBe(625);
+    expect(halfMonthRes.realizedAmount.toNumber()).toBe(625);
+    expect(halfMonthRes.academyShareAmount.toNumber()).toBe(1875);
+
+    const revShareRes = calculateStaffSettlement({
+      compensationRule: {
+        mode: 'REVENUE_SHARE_PERCENTAGE',
+        config: { staffSharePercentage: 70, percentageBasis: 'PAID_AMOUNT' },
+      },
+      studentTier: 'SINGLE',
+      studentFee: new Decimal(1800),
+      collectedAmount: new Decimal(900),
+    });
+
+    // 70% of ₹900 paid = ₹630
+    expect(revShareRes.staffPoolAmount.toNumber()).toBe(630);
+    expect(revShareRes.realizedAmount.toNumber()).toBe(630);
+    expect(revShareRes.academyShareAmount.toNumber()).toBe(270);
+  });
 });
 

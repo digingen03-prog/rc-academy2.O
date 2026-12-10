@@ -19,6 +19,7 @@ import {
   UpdateCourseFeeConfigDto,
   CreateCourseInvoiceDto,
   ApplyFeeAdjustmentDto,
+  SkipStudentFeeDto,
 } from './dto/course-fee.dto';
 import { InvoiceStatus, PaymentStatus, FeeAdjustmentType, Prisma } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/library';
@@ -54,6 +55,38 @@ export function parseBillingCycle(cycleStr?: string | null): ParsedCycle | null 
     cycleLabelLower,
     startOfMonth,
     endOfMonth,
+  };
+}
+
+export function resolveCyclePeriodKeys(billingCycle?: string | null): {
+  parsedCycle: ParsedCycle | null;
+  payPeriod: string | null;
+  cycleLabel: string | null;
+  prevPayPeriod: string | null;
+  prevCycleLabel: string | null;
+} {
+  const parsed = parseBillingCycle(billingCycle);
+  if (!parsed) {
+    return {
+      parsedCycle: null,
+      payPeriod: null,
+      cycleLabel: null,
+      prevPayPeriod: null,
+      prevCycleLabel: null,
+    };
+  }
+
+  const payPeriod = `${parsed.year}-${String(parsed.month + 1).padStart(2, '0')}`;
+  const prevDate = new Date(parsed.year, parsed.month - 1, 1);
+  const prevPayPeriod = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+  const prevCycleLabel = prevDate.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+
+  return {
+    parsedCycle: parsed,
+    payPeriod,
+    cycleLabel: parsed.cycleLabel,
+    prevPayPeriod,
+    prevCycleLabel,
   };
 }
 
@@ -2128,8 +2161,143 @@ export class FeesService {
   // 5. STUDENT CONSOLIDATED FEE ACCOUNT
   // ==========================================
 
+  async skipStudentFee(studentId: string, dto: SkipStudentFeeDto, actorId: string) {
+    const cycleKeys = resolveCyclePeriodKeys(dto.billingCycle);
+    if (!cycleKeys.parsedCycle || !cycleKeys.payPeriod || !cycleKeys.cycleLabel) {
+      throw new BadRequestException(
+        'Please select a specific monthly billing cycle (e.g. December 2026) to skip.',
+      );
+    }
+
+    const student = await this.prisma.student.findUnique({
+      where: { id: studentId },
+      include: {
+        feeInvoices: {
+          where: { status: { not: InvoiceStatus.CANCELLED } },
+          include: {
+            allocations: { where: { isReversed: false }, include: { payment: true } },
+            lines: true,
+          },
+        },
+      },
+    });
+    if (!student) {
+      throw new NotFoundException(`Student ${studentId} not found`);
+    }
+
+    const cycleInvoices = student.feeInvoices.filter((inv) =>
+      isInvoiceInBillingCycle(inv, cycleKeys.parsedCycle!),
+    );
+    const hasPaymentsInCycle = cycleInvoices.some(
+      (inv) => inv.paidAmount.gt(0) || inv.allocations.length > 0,
+    );
+    if (hasPaymentsInCycle) {
+      throw new BadRequestException(
+        `Cannot skip ${cycleKeys.cycleLabel} because a fee payment has already been recorded for this cycle.`,
+      );
+    }
+
+    const normalizedReason = (dto.reason || 'CANNOT_PAY').trim() || 'CANNOT_PAY';
+
+    return this.prisma.$transaction(async (tx) => {
+      const unpaidInvIds = cycleInvoices.map((inv) => inv.id);
+      if (unpaidInvIds.length > 0) {
+        await tx.feeAdjustment.deleteMany({ where: { invoiceId: { in: unpaidInvIds } } });
+        await tx.feeInvoiceLine.deleteMany({ where: { invoiceId: { in: unpaidInvIds } } });
+        await tx.feeInvoice.deleteMany({ where: { id: { in: unpaidInvIds } } });
+      }
+
+      const skipRecord = await (tx as any).studentFeeSkip.upsert({
+        where: {
+          studentId_payPeriod: {
+            studentId,
+            payPeriod: cycleKeys.payPeriod!,
+          },
+        },
+        update: {
+          cycleLabel: cycleKeys.cycleLabel!,
+          reason: normalizedReason,
+          notes: dto.notes?.trim() || null,
+          skippedById: actorId,
+          skippedAt: new Date(),
+        },
+        create: {
+          studentId,
+          payPeriod: cycleKeys.payPeriod!,
+          cycleLabel: cycleKeys.cycleLabel!,
+          reason: normalizedReason,
+          notes: dto.notes?.trim() || null,
+          skippedById: actorId,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId,
+          action: 'STUDENT_FEE_MONTH_SKIPPED',
+          entityType: 'StudentFeeSkip',
+          entityId: skipRecord.id,
+          details: {
+            studentId,
+            studentName: `${student.firstName} ${student.lastName}`.trim(),
+            payPeriod: cycleKeys.payPeriod,
+            cycleLabel: cycleKeys.cycleLabel,
+            reason: normalizedReason,
+            notes: dto.notes?.trim() || null,
+          },
+        },
+      });
+
+      return {
+        skipped: true,
+        payPeriod: cycleKeys.payPeriod,
+        cycleLabel: cycleKeys.cycleLabel,
+        skipRecord,
+      };
+    });
+  }
+
+  async restoreSkippedStudentFee(studentId: string, billingCycle: string, actorId: string) {
+    const cycleKeys = resolveCyclePeriodKeys(billingCycle);
+    if (!cycleKeys.payPeriod || !cycleKeys.cycleLabel) {
+      throw new BadRequestException(
+        'Please select a valid monthly billing cycle to restore.',
+      );
+    }
+
+    const result = await (this.prisma as any).studentFeeSkip.deleteMany({
+      where: {
+        studentId,
+        payPeriod: cycleKeys.payPeriod,
+      },
+    });
+
+    if (result.count > 0) {
+      await this.prisma.auditLog.create({
+        data: {
+          actorId,
+          action: 'STUDENT_FEE_MONTH_RESTORED',
+          entityType: 'StudentFeeSkip',
+          entityId: `${studentId}:${cycleKeys.payPeriod}`,
+          details: {
+            studentId,
+            payPeriod: cycleKeys.payPeriod,
+            cycleLabel: cycleKeys.cycleLabel,
+          },
+        },
+      });
+    }
+
+    return {
+      restored: result.count > 0,
+      payPeriod: cycleKeys.payPeriod,
+      cycleLabel: cycleKeys.cycleLabel,
+    };
+  }
+
   async getStudentFeeAccount(studentId: string, billingCycle?: string) {
-    const parsedCycle = parseBillingCycle(billingCycle);
+    const cycleKeys = resolveCyclePeriodKeys(billingCycle);
+    const parsedCycle = cycleKeys.parsedCycle;
 
     const student = await this.prisma.student.findUnique({
       where: { id: studentId },
@@ -2338,87 +2506,112 @@ export class FeesService {
       }),
     );
 
-    for (const [classId, enrollments] of enrolledClassesMap.entries()) {
-      const hasInvoiceForClass = effectiveStudentInvoices.some((inv) => inv.classId === classId);
-      if (!hasInvoiceForClass) {
-        const primaryEn = enrollments[0];
-        const subjectIds = enrollments.map((e) => e.subjectId).filter(Boolean) as string[];
+    const skipPeriods = [cycleKeys.payPeriod, cycleKeys.prevPayPeriod].filter(Boolean) as string[];
+    const studentSkips: any[] =
+      skipPeriods.length > 0 && (this.prisma as any).studentFeeSkip?.findMany
+        ? await (this.prisma as any).studentFeeSkip.findMany({
+            where: { studentId, payPeriod: { in: skipPeriods } },
+          })
+        : [];
+    const currentSkip = cycleKeys.payPeriod
+      ? studentSkips.find((sk) => sk.payPeriod === cycleKeys.payPeriod) || null
+      : null;
+    const prevSkip = cycleKeys.prevPayPeriod
+      ? studentSkips.find((sk) => sk.payPeriod === cycleKeys.prevPayPeriod) || null
+      : null;
+    const isSkippedThisMonth = Boolean(currentSkip) && consolidatedPaid.lte(0);
 
-        const config = await this.resolveFeeForEnrollment({
-          classId,
-          batchId: primaryEn.batchId,
-          subjectId: subjectIds.length === 1 ? subjectIds[0] : undefined,
-          academicYearId: primaryEn.batch.class.academicYearId,
-          enrolledSubjectCount: subjectIds.length,
-        });
+    if (!isSkippedThisMonth) {
+      for (const [classId, enrollments] of enrolledClassesMap.entries()) {
+        const hasInvoiceForClass = effectiveStudentInvoices.some((inv) => inv.classId === classId);
+        if (!hasInvoiceForClass) {
+          const primaryEn = enrollments[0];
+          const subjectIds = enrollments.map((e) => e.subjectId).filter(Boolean) as string[];
 
-        if (config) {
-          let discountAmount = 0;
-          if (Array.isArray(config.allowedDiscounts)) {
-            const bundleDisc = (config.allowedDiscounts as any[]).find(
-              (d: any) =>
-                d.type === 'ALL_SUBJECTS_BUNDLE' ||
-                d.type === 'SELECTED_SUBJECTS_BUNDLE' ||
-                d.type === 'BUNDLE_OFFER' ||
-                d.name?.includes('Discount') ||
-                d.name?.includes('Offer') ||
-                Number(d.amount) > 0,
-            );
-            if (bundleDisc?.amount) {
-              discountAmount = Number(bundleDisc.amount) || 0;
-            }
-          }
-
-          const totalAmount = config.amount;
-          const discount = new Decimal(discountAmount);
-          const netPayable = Decimal.max(0, totalAmount.sub(discount));
-
-          consolidatedBilled = consolidatedBilled.add(totalAmount);
-          consolidatedBalance = consolidatedBalance.add(netPayable);
-          consolidatedDiscounts = consolidatedDiscounts.add(discount);
-
-          const subNames = enrollments.map((e) => e.subject?.name).filter(Boolean).join(', ');
-          const dueDate = getMonthlyDueDate(parsedCycle ? parsedCycle.startOfMonth : new Date());
-          const targetCycleLabel = parsedCycle ? parsedCycle.cycleLabel : config.billingPeriod;
-          const isOverdue = dueDate < now && netPayable.gt(0);
-          if (isOverdue) hasOverdue = true;
-
-          courseAccounts.push({
-            invoiceId: `rule-${config.id}-${primaryEn.id}`,
-            invoiceNumber: `RULE-${targetCycleLabel}`,
-            courseId: classId,
-            courseName: primaryEn.batch.class.name,
-            courseCode: primaryEn.batch.class.code,
-            subjectId: subjectIds.length === 1 ? subjectIds[0] : null,
-            subjectName: subNames || null,
+          const config = await this.resolveFeeForEnrollment({
+            classId,
             batchId: primaryEn.batchId,
-            batchName: primaryEn.batch.name,
-            enrollmentId: primaryEn.id,
-            billingPeriod: targetCycleLabel,
-            totalAmount: totalAmount.toNumber(),
-            discountAmount: discount.toNumber(),
-            paidAmount: 0,
-            balanceAmount: netPayable.toNumber(),
-            status: InvoiceStatus.UNPAID,
-            dueDate: dueDate.toISOString().split('T')[0],
-            nextInstallmentDueDate: null,
-            isOverdue,
-            lines: [
-              {
-                id: `line-${config.id}`,
-                description: `${primaryEn.batch.class.name} (${subNames || 'All Subjects'}) [${targetCycleLabel}]`,
-                amount: totalAmount.toNumber(),
-              },
-            ],
-            adjustments: [],
-            allocations: [],
+            subjectId: subjectIds.length === 1 ? subjectIds[0] : undefined,
+            academicYearId: primaryEn.batch.class.academicYearId,
+            enrolledSubjectCount: subjectIds.length,
           });
+
+          if (config) {
+            let discountAmount = 0;
+            if (Array.isArray(config.allowedDiscounts)) {
+              const bundleDisc = (config.allowedDiscounts as any[]).find(
+                (d: any) =>
+                  d.type === 'ALL_SUBJECTS_BUNDLE' ||
+                  d.type === 'SELECTED_SUBJECTS_BUNDLE' ||
+                  d.type === 'BUNDLE_OFFER' ||
+                  d.name?.includes('Discount') ||
+                  d.name?.includes('Offer') ||
+                  Number(d.amount) > 0,
+              );
+              if (bundleDisc?.amount) {
+                discountAmount = Number(bundleDisc.amount) || 0;
+              }
+            }
+
+            const totalAmount = config.amount;
+            const discount = new Decimal(discountAmount);
+            const netPayable = Decimal.max(0, totalAmount.sub(discount));
+
+            consolidatedBilled = consolidatedBilled.add(totalAmount);
+            consolidatedBalance = consolidatedBalance.add(netPayable);
+            consolidatedDiscounts = consolidatedDiscounts.add(discount);
+
+            const subNames = enrollments.map((e) => e.subject?.name).filter(Boolean).join(', ');
+            const dueDate = getMonthlyDueDate(parsedCycle ? parsedCycle.startOfMonth : new Date());
+            const targetCycleLabel = parsedCycle ? parsedCycle.cycleLabel : config.billingPeriod;
+            const isOverdue = dueDate < now && netPayable.gt(0);
+            if (isOverdue) hasOverdue = true;
+
+            courseAccounts.push({
+              invoiceId: `rule-${config.id}-${primaryEn.id}`,
+              invoiceNumber: `RULE-${targetCycleLabel}`,
+              courseId: classId,
+              courseName: primaryEn.batch.class.name,
+              courseCode: primaryEn.batch.class.code,
+              subjectId: subjectIds.length === 1 ? subjectIds[0] : null,
+              subjectName: subNames || null,
+              batchId: primaryEn.batchId,
+              batchName: primaryEn.batch.name,
+              enrollmentId: primaryEn.id,
+              billingPeriod: targetCycleLabel,
+              totalAmount: totalAmount.toNumber(),
+              discountAmount: discount.toNumber(),
+              paidAmount: 0,
+              balanceAmount: netPayable.toNumber(),
+              status: InvoiceStatus.UNPAID,
+              dueDate: dueDate.toISOString().split('T')[0],
+              nextInstallmentDueDate: null,
+              isOverdue,
+              lines: [
+                {
+                  id: `line-${config.id}`,
+                  description: `${primaryEn.batch.class.name} (${subNames || 'All Subjects'}) [${targetCycleLabel}]`,
+                  amount: totalAmount.toNumber(),
+                },
+              ],
+              adjustments: [],
+              allocations: [],
+            });
+          }
         }
       }
     }
 
-    let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' = 'UNPAID';
-    if (consolidatedBalance.lte(0) && consolidatedBilled.gt(0)) {
+    if (isSkippedThisMonth) {
+      consolidatedBilled = new Decimal(0);
+      consolidatedBalance = new Decimal(0);
+      consolidatedDiscounts = new Decimal(0);
+    }
+
+    let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'SKIPPED' = 'UNPAID';
+    if (isSkippedThisMonth) {
+      overallStatus = 'SKIPPED';
+    } else if (consolidatedBalance.lte(0) && consolidatedBilled.gt(0)) {
       overallStatus = 'PAID';
     } else if (consolidatedPaid.gt(0)) {
       overallStatus = 'PARTIAL';
@@ -2531,6 +2724,24 @@ export class FeesService {
         consolidatedPaid: consolidatedPaid.toNumber(),
         consolidatedBalance: consolidatedBalance.toNumber(),
         overallStatus,
+        skippedInfo: currentSkip
+          ? {
+              id: currentSkip.id,
+              payPeriod: currentSkip.payPeriod,
+              cycleLabel: currentSkip.cycleLabel,
+              reason: currentSkip.reason,
+              notes: currentSkip.notes,
+              skippedAt: currentSkip.skippedAt,
+            }
+          : null,
+        previousSkippedInfo: prevSkip
+          ? {
+              payPeriod: prevSkip.payPeriod,
+              cycleLabel: prevSkip.cycleLabel,
+              reason: prevSkip.reason,
+              notes: prevSkip.notes,
+            }
+          : null,
       },
     };
   }
@@ -2649,6 +2860,24 @@ export class FeesService {
             orderBy: [{ subjectId: 'desc' }, { batchId: 'desc' }, { createdAt: 'desc' }],
           })
         : [];
+
+    const cycleKeys = resolveCyclePeriodKeys(query.billingCycle);
+    const skipLookupPeriods = [cycleKeys.payPeriod, cycleKeys.prevPayPeriod].filter(Boolean) as string[];
+    const allSkipsForCycles: any[] =
+      skipLookupPeriods.length > 0 && (this.prisma as any).studentFeeSkip?.findMany
+        ? await (this.prisma as any).studentFeeSkip.findMany({
+            where: { payPeriod: { in: skipLookupPeriods } },
+          })
+        : [];
+    const currentSkipMap = new Map<string, any>();
+    const prevSkipMap = new Map<string, any>();
+    for (const sk of allSkipsForCycles) {
+      if (cycleKeys.payPeriod && sk.payPeriod === cycleKeys.payPeriod) {
+        currentSkipMap.set(sk.studentId, sk);
+      } else if (cycleKeys.prevPayPeriod && sk.payPeriod === cycleKeys.prevPayPeriod) {
+        prevSkipMap.set(sk.studentId, sk);
+      }
+    }
 
     const items = students.map((s) => {
       let billed = new Decimal(0);
@@ -2813,44 +3042,56 @@ export class FeesService {
         }
       }
 
-      for (const [classId, enrollments] of enrolledClassesMap.entries()) {
-        const hasInvoice = deduplicatedInvoices.some((inv) => inv.classId === classId);
-        if (!hasInvoice) {
-          const config = resolveClassFeeConfig(classId, enrollments);
+      const currentSkip = cycleKeys.payPeriod ? currentSkipMap.get(s.id) || null : null;
+      const prevSkip = cycleKeys.prevPayPeriod ? prevSkipMap.get(s.id) || null : null;
+      const isSkippedThisCycle = Boolean(currentSkip) && paid.lte(0);
 
-          if (config) {
-            let discountAmount = 0;
-            if (Array.isArray(config.allowedDiscounts)) {
-              const bundleDisc = (config.allowedDiscounts as any[]).find(
-                (d: any) =>
-                  d &&
-                  (d.type === 'ALL_SUBJECTS_BUNDLE' ||
-                    d.type === 'TWO_SUBJECTS_BUNDLE' ||
-                    d.type === 'SELECTED_SUBJECTS_BUNDLE' ||
-                    d.type === 'SINGLE_SUBJECT' ||
-                    d.type === 'BUNDLE_OFFER' ||
-                    d.name?.includes('Discount') ||
-                    d.name?.includes('Offer') ||
-                    Number(d.amount) > 0),
-              );
-              if (bundleDisc?.amount) {
-                discountAmount = Number(bundleDisc.amount) || 0;
+      if (!isSkippedThisCycle) {
+        for (const [classId, enrollments] of enrolledClassesMap.entries()) {
+          const hasInvoice = deduplicatedInvoices.some((inv) => inv.classId === classId);
+          if (!hasInvoice) {
+            const config = resolveClassFeeConfig(classId, enrollments);
+
+            if (config) {
+              let discountAmount = 0;
+              if (Array.isArray(config.allowedDiscounts)) {
+                const bundleDisc = (config.allowedDiscounts as any[]).find(
+                  (d: any) =>
+                    d &&
+                    (d.type === 'ALL_SUBJECTS_BUNDLE' ||
+                      d.type === 'TWO_SUBJECTS_BUNDLE' ||
+                      d.type === 'SELECTED_SUBJECTS_BUNDLE' ||
+                      d.type === 'SINGLE_SUBJECT' ||
+                      d.type === 'BUNDLE_OFFER' ||
+                      d.name?.includes('Discount') ||
+                      d.name?.includes('Offer') ||
+                      Number(d.amount) > 0),
+                );
+                if (bundleDisc?.amount) {
+                  discountAmount = Number(bundleDisc.amount) || 0;
+                }
               }
+
+              const totalAmount = config.amount;
+              const discount = new Decimal(discountAmount);
+              const netPayable = Decimal.max(0, totalAmount.sub(discount));
+
+              billed = billed.add(totalAmount);
+              balance = balance.add(netPayable);
+              discounts = discounts.add(discount);
             }
-
-            const totalAmount = config.amount;
-            const discount = new Decimal(discountAmount);
-            const netPayable = Decimal.max(0, totalAmount.sub(discount));
-
-            billed = billed.add(totalAmount);
-            balance = balance.add(netPayable);
-            discounts = discounts.add(discount);
           }
         }
+      } else {
+        billed = new Decimal(0);
+        balance = new Decimal(0);
+        discounts = new Decimal(0);
       }
 
-      let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' = 'UNPAID';
-      if (balance.lte(0) && billed.gt(0)) {
+      let overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'SKIPPED' = 'UNPAID';
+      if (isSkippedThisCycle) {
+        overallStatus = 'SKIPPED';
+      } else if (balance.lte(0) && billed.gt(0)) {
         overallStatus = 'PAID';
       } else if (paid.gt(0)) {
         overallStatus = 'PARTIAL';
@@ -2892,6 +3133,24 @@ export class FeesService {
         consolidatedBalance: balance.toNumber(),
         consolidatedDiscounts: discounts.toNumber(),
         overallStatus,
+        skippedInfo: currentSkip
+          ? {
+              id: currentSkip.id,
+              payPeriod: currentSkip.payPeriod,
+              cycleLabel: currentSkip.cycleLabel,
+              reason: currentSkip.reason,
+              notes: currentSkip.notes,
+              skippedAt: currentSkip.skippedAt,
+            }
+          : null,
+        previousSkippedInfo: prevSkip
+          ? {
+              payPeriod: prevSkip.payPeriod,
+              cycleLabel: prevSkip.cycleLabel,
+              reason: prevSkip.reason,
+              notes: prevSkip.notes,
+            }
+          : null,
       };
     });
 
@@ -2922,7 +3181,17 @@ export class FeesService {
   // ==========================================
 
   async getFinanceDashboardSummary(billingCycle?: string) {
-    const parsedCycle = parseBillingCycle(billingCycle);
+    const cycleKeys = resolveCyclePeriodKeys(billingCycle);
+    const parsedCycle = cycleKeys.parsedCycle;
+
+    const skippedStudentRows: any[] =
+      cycleKeys.payPeriod && (this.prisma as any).studentFeeSkip?.findMany
+        ? await (this.prisma as any).studentFeeSkip.findMany({
+            where: { payPeriod: cycleKeys.payPeriod },
+            select: { studentId: true },
+          })
+        : [];
+    const skippedStudentIds = new Set(skippedStudentRows.map((r: any) => r.studentId));
 
     // Fetch payments with allocations and course associations
     const allPayments = await this.prisma.payment.findMany({
@@ -3161,11 +3430,12 @@ export class FeesService {
         }
       }
 
-      // Calculate auto current month base amount across all enrolled students
+      // Calculate auto current month base amount across all fee-eligible enrolled students (excluding skipped)
       let autoCurrentMonthBaseAmount = new Decimal(0);
       if (hasFeeRule) {
         if (studentEnrollmentsMap.size > 0) {
           for (const [studentId] of studentEnrollmentsMap.entries()) {
+            if (skippedStudentIds.has(studentId)) continue;
             const config = resolveStudentRuleInClass(studentId);
             if (config) {
               let discountAmount = 0;

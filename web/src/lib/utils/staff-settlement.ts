@@ -170,9 +170,11 @@ export function buildSettlementPayload(state: SettlementFormState): {
 
   // REVENUE_SHARE_PERCENTAGE
   const share = Math.min(100, Math.max(0, Number(state.staffSharePercentage) || 70));
+  const basis = state.percentageBasis === 'BILLED_AMOUNT' ? 'BILLED_AMOUNT' : 'PAID_AMOUNT';
   const config: StaffSettlementConfig = {
     mode: 'REVENUE_SHARE_PERCENTAGE',
     staffSharePercentage: share,
+    percentageBasis: basis,
     ...(state.billingPeriod ? { billingPeriod: state.billingPeriod } : {}),
     label: `${share}% Revenue Share`,
   };
@@ -243,6 +245,7 @@ function parseTierObject(parsed: StaffSettlementConfig, fallbackShare: number): 
     twoSubjectsValue: share,
     singleSubjectType: 'PERCENTAGE',
     singleSubjectValue: share,
+    percentageBasis: parsed.percentageBasis === 'BILLED_AMOUNT' ? 'BILLED_AMOUNT' : 'PAID_AMOUNT',
     staffSharePercentage: share,
     billingPeriod: parsed.billingPeriod || defaultSettlementState.billingPeriod,
     settlementTrigger: parsed.settlementTrigger || defaultSettlementState.settlementTrigger,
