@@ -51,17 +51,52 @@ export class SalaryService {
     return cfg.singleSubject?.type === 'PERCENTAGE';
   }
 
-  private resolvePayPeriod(paidAt?: Date | string | null, billingPeriod?: string | null): string {
-    const bp = String(billingPeriod || '').trim();
-    const ymMatch = bp.match(/^(\d{4})-(\d{2})$/);
-    if (ymMatch) return `${ymMatch[1]}-${ymMatch[2]}`;
-
-    if (bp) {
-      const parsedBp = new Date(bp);
-      if (!Number.isNaN(parsedBp.getTime())) {
-        return `${parsedBp.getFullYear()}-${String(parsedBp.getMonth() + 1).padStart(2, '0')}`;
+  private resolvePayPeriod(
+    paidAt?: Date | string | null,
+    billingPeriod?: string | null,
+    paymentNotes?: string | null,
+    configSnapshot?: any,
+  ): string {
+    const parseCycleString = (raw?: string | null): string | null => {
+      const cleaned = String(raw || '').trim().toLowerCase().replace(/,/g, '').replace(/\s+/g, ' ');
+      if (!cleaned) return null;
+      const ymMatch = cleaned.match(/\b(\d{4})-(\d{2})\b/);
+      if (ymMatch) {
+        const m = parseInt(ymMatch[2], 10);
+        if (m >= 1 && m <= 12) return `${ymMatch[1]}-${ymMatch[2]}`;
       }
+      const months = [
+        'january', 'february', 'march', 'april', 'may', 'june',
+        'july', 'august', 'september', 'october', 'november', 'december',
+      ];
+      const shortMonths = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+      const nameMatch = cleaned.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s+(\d{4})\b/i);
+      if (nameMatch) {
+        const tok = nameMatch[1].toLowerCase();
+        let idx = months.indexOf(tok);
+        if (idx === -1) idx = shortMonths.indexOf(tok);
+        if (idx >= 0) return `${nameMatch[2]}-${String(idx + 1).padStart(2, '0')}`;
+      }
+      return null;
+    };
+
+    const noteCycleMatch = typeof paymentNotes === 'string'
+      ? paymentNotes.match(/\[Cycle:\s*([^\]]+)\]/i)
+      : null;
+    if (noteCycleMatch?.[1]) {
+      const fromNote = parseCycleString(noteCycleMatch[1]);
+      if (fromNote) return fromNote;
     }
+
+    const snapCycle =
+      configSnapshot && typeof configSnapshot === 'object'
+        ? (configSnapshot as any).billingCycle
+        : null;
+    const fromSnap = parseCycleString(snapCycle);
+    if (fromSnap) return fromSnap;
+
+    const fromBp = parseCycleString(billingPeriod);
+    if (fromBp) return fromBp;
 
     const d = paidAt ? new Date(paidAt) : new Date();
     const valid = Number.isNaN(d.getTime()) ? new Date() : d;
@@ -731,7 +766,12 @@ export class SalaryService {
 
       const invoice = alloc.invoice;
       const lines = invoice?.lines || [];
-      const allocPayPeriod = this.resolvePayPeriod(payment.paidAt, invoice?.billingPeriod);
+      const allocPayPeriod = this.resolvePayPeriod(
+        payment.paidAt,
+        invoice?.billingPeriod,
+        payment.notes,
+        invoice?.configurationSnapshot,
+      );
       const invoiceNetAmount = invoice
         ? Math.max(0, Number(invoice.totalAmount || 0) - Number(invoice.discountAmount || 0))
         : 0;

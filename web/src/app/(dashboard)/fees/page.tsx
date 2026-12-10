@@ -210,6 +210,10 @@ export default function FeesPage() {
   const [studentOpenInvoices, setStudentOpenInvoices] = useState<InvoiceRowItem[]>([]);
   const [multiAllocations, setMultiAllocations] = useState<{ [invoiceId: string]: number }>({});
   const [paymentModalError, setPaymentModalError] = useState<string | null>(null);
+  const [loadingModalInvoices, setLoadingModalInvoices] = useState<boolean>(false);
+  const [paymentIdempotencyKey, setPaymentIdempotencyKey] = useState<string>(
+    () => `PAY-UI-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+  );
 
   // Payment Proof Upload States
   const [paymentProofFile, setPaymentProofFile] = useState<File | null>(null);
@@ -1262,6 +1266,84 @@ export default function FeesPage() {
     );
   };
 
+  const generatePaymentIdempotencyKey = () =>
+    `PAY-UI-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+
+  const loadPaymentInvoicesForCycle = async (
+    studentId: string,
+    targetCycle: string,
+    preselectedInvoiceId?: string,
+  ) => {
+    setLoadingModalInvoices(true);
+    setSelectedSingleInvoiceId('');
+    setStudentOpenInvoices([]);
+    setMultiAllocations({});
+    setPaymentAmount(0);
+    setSplitCashAmount(0);
+    setSplitUpiAmount(0);
+    setPaymentModalError(null);
+
+    try {
+      const detail: any = await ApiClient.fetch(
+        `/fees/students/${studentId}/account?billingCycle=${encodeURIComponent(targetCycle)}`,
+      );
+      const openInvs = (detail.courseFees || []).filter(
+        (f: CourseFeeDetail) => f.status === 'UNPAID' || f.status === 'PARTIAL',
+      );
+
+      const formatted = openInvs.map((f: CourseFeeDetail) => ({
+        id: f.invoiceId,
+        invoiceNumber: f.invoiceNumber,
+        class: { id: f.courseId, name: f.courseName, code: f.courseCode },
+        batch: { id: f.batchId || '', name: f.batchName || 'General' },
+        subject: f.subjectName ? { id: f.subjectId || '', name: f.subjectName } : null,
+        totalAmount: f.totalAmount,
+        paidAmount: f.paidAmount,
+        balanceAmount: f.balanceAmount,
+        status: f.status,
+        dueDate: f.dueDate,
+        lines: f.lines,
+        adjustments: f.adjustments,
+        discountAmount: f.discountAmount,
+        student: { id: detail.student.id, firstName: detail.student.name, lastName: '', studentCode: detail.student.studentCode },
+      }));
+
+      setStudentOpenInvoices(formatted);
+
+      if (preselectedInvoiceId && formatted.some((i: any) => i.id === preselectedInvoiceId)) {
+        setPaymentMode('SINGLE');
+        setSelectedSingleInvoiceId(preselectedInvoiceId);
+        const target = formatted.find((i: any) => i.id === preselectedInvoiceId);
+        const targetBal = target ? target.balanceAmount : 0;
+        setPaymentAmount(targetBal);
+        const half = Math.round(targetBal / 2);
+        setSplitCashAmount(half);
+        setSplitUpiAmount(targetBal - half);
+      } else if (formatted.length > 0) {
+        setPaymentMode(formatted.length > 1 ? 'MULTI' : 'SINGLE');
+        setSelectedSingleInvoiceId(formatted[0].id);
+        const targetBal = formatted[0].balanceAmount;
+        setPaymentAmount(targetBal);
+        const half = Math.round(targetBal / 2);
+        setSplitCashAmount(half);
+        setSplitUpiAmount(targetBal - half);
+
+        // Pre-fill multi allocations
+        const allocMap: { [id: string]: number } = {};
+        formatted.forEach((inv: any) => {
+          allocMap[inv.id] = inv.balanceAmount;
+        });
+        setMultiAllocations(allocMap);
+        const totalBal = formatted.reduce((sum: number, inv: any) => sum + inv.balanceAmount, 0);
+        setPaymentAmount(totalBal);
+      }
+    } catch (err: any) {
+      setPaymentModalError(err.message || `Could not load invoices for ${targetCycle}`);
+    } finally {
+      setLoadingModalInvoices(false);
+    }
+  };
+
   // Prepare payment modal for student
   const handleOpenPaymentModalForStudent = async (
     studentId: string,
@@ -1271,6 +1353,7 @@ export default function FeesPage() {
   ) => {
     const activeCycle = cycleOverride || filterBillingCycle || getCurrentMonthBillingCycle();
     setCollectionMonth(activeCycle);
+    setPaymentIdempotencyKey(generatePaymentIdempotencyKey());
     setPaymentStudentId(studentId);
     setPaymentModalError(null);
     setSelectedSingleInvoiceId(preselectedInvoiceId || '');
@@ -1309,70 +1392,16 @@ export default function FeesPage() {
       }
     }
 
-    try {
-      const detail: any = await ApiClient.fetch(
-        `/fees/students/${studentId}/account?billingCycle=${encodeURIComponent(activeCycle)}`,
-      );
-      const openInvs = (detail.courseFees || []).filter(
-        (f: CourseFeeDetail) => f.status === 'UNPAID' || f.status === 'PARTIAL',
-      );
+    setShowPaymentModal(true);
+    await loadPaymentInvoicesForCycle(studentId, activeCycle, preselectedInvoiceId);
+  };
 
-      const formatted = openInvs.map((f: CourseFeeDetail) => ({
-        id: f.invoiceId,
-        invoiceNumber: f.invoiceNumber,
-        class: { id: f.courseId, name: f.courseName, code: f.courseCode },
-        batch: { id: f.batchId || '', name: f.batchName || 'General' },
-        subject: f.subjectName ? { id: f.subjectId || '', name: f.subjectName } : null,
-        totalAmount: f.totalAmount,
-        paidAmount: f.paidAmount,
-        balanceAmount: f.balanceAmount,
-        status: f.status,
-        dueDate: f.dueDate,
-        lines: f.lines,
-        adjustments: f.adjustments,
-        discountAmount: f.discountAmount,
-        student: { id: detail.student.id, firstName: detail.student.name, lastName: '', studentCode: detail.student.studentCode },
-      }));
-
-      setStudentOpenInvoices(formatted);
-
-      if (preselectedInvoiceId) {
-        setPaymentMode('SINGLE');
-        const target = formatted.find((i: any) => i.id === preselectedInvoiceId);
-        const targetBal = target ? target.balanceAmount : 0;
-        setPaymentAmount(targetBal);
-        const half = Math.round(targetBal / 2);
-        setSplitCashAmount(half);
-        setSplitUpiAmount(targetBal - half);
-      } else if (formatted.length > 0) {
-        setPaymentMode(formatted.length > 1 ? 'MULTI' : 'SINGLE');
-        setSelectedSingleInvoiceId(formatted[0].id);
-        const targetBal = formatted[0].balanceAmount;
-        setPaymentAmount(targetBal);
-        const half = Math.round(targetBal / 2);
-        setSplitCashAmount(half);
-        setSplitUpiAmount(targetBal - half);
-
-        // Pre-fill multi allocations
-        const allocMap: { [id: string]: number } = {};
-        formatted.forEach((inv: any) => {
-          allocMap[inv.id] = inv.balanceAmount;
-        });
-        setMultiAllocations(allocMap);
-        const totalBal = formatted.reduce((sum: number, inv: any) => sum + inv.balanceAmount, 0);
-        setPaymentAmount(totalBal);
-      } else {
-        setSelectedSingleInvoiceId('');
-        setPaymentMode('SINGLE');
-        setPaymentAmount(0);
-        setSplitCashAmount(0);
-        setSplitUpiAmount(0);
-        setMultiAllocations({});
-      }
-
-      setShowPaymentModal(true);
-    } catch (err: any) {
-      alert(`Could not load invoices for payment: ${err.message}`);
+  const handleCollectionMonthChange = async (newCycle: string) => {
+    const resolvedCycle = newCycle || getCurrentMonthBillingCycle();
+    setCollectionMonth(resolvedCycle);
+    setPaymentIdempotencyKey(generatePaymentIdempotencyKey());
+    if (paymentStudentId) {
+      await loadPaymentInvoicesForCycle(paymentStudentId, resolvedCycle);
     }
   };
 
@@ -1388,7 +1417,7 @@ export default function FeesPage() {
     const currentMatches = matchingStudents.some((s) => s.id === paymentStudentId);
     if (!currentMatches) {
       if (matchingStudents.length > 0) {
-        handleOpenPaymentModalForStudent(matchingStudents[0].id, undefined, newStandardId);
+        handleOpenPaymentModalForStudent(matchingStudents[0].id, undefined, newStandardId, collectionMonth);
       } else {
         setPaymentStudentId('');
         setStudentOpenInvoices([]);
@@ -1634,7 +1663,7 @@ export default function FeesPage() {
         paymentMethod: finalMethod,
         reference: finalReference || undefined,
         notes: combinedNotes || undefined,
-        idempotencyKey: `PAY-UI-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        idempotencyKey: paymentIdempotencyKey || generatePaymentIdempotencyKey(),
       };
 
       if (appliedDisc > 0) {
@@ -6332,7 +6361,7 @@ export default function FeesPage() {
                                     onClick={() => {
                                       const stdId = matchedStd?.id || '';
                                       setPaymentStandardFilter(stdId);
-                                      handleOpenPaymentModalForStudent(s.id, undefined, stdId);
+                                      handleOpenPaymentModalForStudent(s.id, undefined, stdId, collectionMonth);
                                       setPaymentStudentSearch('');
                                       setIsStudentSearchOpen(false);
                                     }}
@@ -6362,7 +6391,7 @@ export default function FeesPage() {
                               key={s.id}
                               type="button"
                               onClick={() => {
-                                handleOpenPaymentModalForStudent(s.id, undefined, paymentStandardFilter);
+                                handleOpenPaymentModalForStudent(s.id, undefined, paymentStandardFilter, collectionMonth);
                                 setPaymentStudentSearch('');
                                 setIsStudentSearchOpen(false);
                               }}
@@ -6420,7 +6449,7 @@ export default function FeesPage() {
                       value={paymentStudentId}
                       onChange={(e) => {
                         if (e.target.value) {
-                          handleOpenPaymentModalForStudent(e.target.value, undefined, paymentStandardFilter);
+                          handleOpenPaymentModalForStudent(e.target.value, undefined, paymentStandardFilter, collectionMonth);
                         }
                       }}
                       className="w-full bg-transparent text-xs font-bold text-neutral-900 focus:outline-none cursor-pointer truncate"
@@ -6452,7 +6481,7 @@ export default function FeesPage() {
                     </span>
                     <select
                       value={collectionMonth}
-                      onChange={(e) => setCollectionMonth(e.target.value)}
+                      onChange={(e) => handleCollectionMonthChange(e.target.value)}
                       className="w-full bg-transparent text-xs font-semibold text-neutral-900 focus:outline-none cursor-pointer truncate"
                       title="Select Billing Cycle"
                     >
@@ -7178,6 +7207,7 @@ export default function FeesPage() {
                       className="w-full sm:w-auto"
                       disabled={
                         loading ||
+                        loadingModalInvoices ||
                         !paymentStudentId ||
                         studentOpenInvoices.length === 0 ||
                         modalTargetBalance <= 0 ||
@@ -7190,10 +7220,12 @@ export default function FeesPage() {
                     >
                       {loading
                         ? 'Processing...'
+                        : loadingModalInvoices
+                        ? `Loading fees for ${collectionMonth}...`
                         : !paymentStudentId
                         ? 'Select a Student'
                         : studentOpenInvoices.length === 0 || modalTargetBalance <= 0
-                        ? 'No Due Fees for this Student'
+                        ? `No Due Fees for ${collectionMonth}`
                         : appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()
                         ? 'Provide Reason for Discount'
                         : (!paymentProofFile && !paymentProofName)

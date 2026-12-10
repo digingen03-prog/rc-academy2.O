@@ -377,4 +377,71 @@ describe('SalaryService directSettleStaff (Split & Accrual Sync)', () => {
       { userId: 't-math', earned: 625, payPeriod: '2026-12' },
     ]);
   });
+
+  it('calculatePaymentSalaryRevenue anchors payPeriod strictly to [Cycle: Month Year] even when paid in next month', async () => {
+    const novFeePaidInDec: any = {
+      id: 'pay-nov-in-dec',
+      receiptNumber: 'RCP-NOV-LATE-01',
+      status: 'COMPLETED',
+      amount: new Decimal(2400),
+      paidAt: new Date('2026-12-05T14:00:00Z'), // Paid in December
+      notes: '[Cycle: November 2026] [Payment Method: UPI]', // Selected month is November 2026
+      student: {
+        id: 'stu-nov-late',
+        batchEnrollments: [
+          { isActive: true, batchId: 'b-10', subjectId: 'sub-math', batch: { classId: 'cls-10' } },
+          { isActive: true, batchId: 'b-10', subjectId: 'sub-sci', batch: { classId: 'cls-10' } },
+        ],
+      },
+      allocations: [
+        {
+          id: 'alloc-nov-late',
+          allocatedAmount: new Decimal(2400),
+          invoice: {
+            id: 'inv-nov-1',
+            classId: 'cls-10',
+            billingPeriod: 'MONTHLY', // Generic invoice billingPeriod; payment note specifies November 2026
+            totalAmount: new Decimal(2400),
+            discountAmount: new Decimal(0),
+            lines: [],
+          },
+        },
+      ],
+    };
+
+    const twoSub35Rule = JSON.stringify({
+      mode: 'STUDENT_TIER_BASED',
+      config: {
+        allSubjects: { type: 'PERCENTAGE', value: 25 },
+        twoSubjects: { type: 'PERCENTAGE', value: 35 },
+        singleSubject: { type: 'PERCENTAGE', value: 70 },
+        percentageBasis: 'PAID_AMOUNT',
+      },
+    });
+
+    mockPrisma.academySalaryConfig = {
+      findFirst: jest.fn().mockResolvedValue({
+        defaultStaffPoolRate: new Decimal(70),
+        defaultAcademyShareRate: new Decimal(30),
+      }),
+    };
+    mockPrisma.staffSalaryLedger.findFirst = jest.fn().mockResolvedValue(null);
+    mockPrisma.payment = {
+      findUnique: jest.fn().mockResolvedValue(novFeePaidInDec),
+    };
+    mockPrisma.subject = {
+      count: jest.fn().mockResolvedValue(3),
+    };
+    mockPrisma.staffCourseAssignment = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 'as-jag', userId: 't-jagadeesh', classId: 'cls-10', subjectId: 'sub-math', batchId: null, compensationRule: twoSub35Rule, staffSharePercentage: new Decimal(35) },
+      ]),
+    };
+
+    const result = await salaryService.calculatePaymentSalaryRevenue('pay-nov-in-dec');
+    expect(result.createdLedgerEntries).toHaveLength(1);
+    expect(Number(ledgerStore[0].earnedAmount)).toBe(840);
+    // Must stay in November 2026 (2026-11), NOT December 2026 (paidAt month)
+    expect(ledgerStore[0].payPeriod).toBe('2026-11');
+  });
 });

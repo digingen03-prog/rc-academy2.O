@@ -75,10 +75,29 @@ export class FinanceAnalyticsService {
       invoice.configurationSnapshot && typeof invoice.configurationSnapshot === 'object'
         ? (invoice.configurationSnapshot as any).billingCycle
         : null;
-    return (
-      this.extractExplicitCycleMonth(snapCycle) ||
-      this.extractExplicitCycleMonth(invoice.billingPeriod)
-    );
+    const fromSnap = this.extractExplicitCycleMonth(snapCycle);
+    if (fromSnap) return fromSnap;
+
+    const fromBp = this.extractExplicitCycleMonth(invoice.billingPeriod);
+    if (fromBp) return fromBp;
+
+    if (Array.isArray(invoice.lines)) {
+      for (const l of invoice.lines) {
+        const fromLine = this.extractExplicitCycleMonth(l?.description);
+        if (fromLine) return fromLine;
+      }
+    }
+
+    // Monthly invoice without explicit month label anchors to invoice creation month (matching FeesService)
+    const bpUpper = String(invoice.billingPeriod || '').trim().toUpperCase();
+    if ((!bpUpper || bpUpper === 'MONTHLY') && invoice.createdAt) {
+      const invCreated = new Date(invoice.createdAt);
+      if (!Number.isNaN(invCreated.getTime())) {
+        return `${invCreated.getFullYear()}-${String(invCreated.getMonth() + 1).padStart(2, '0')}`;
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -323,7 +342,7 @@ export class FinanceAnalyticsService {
             include: {
               allocations: {
                 where: { isReversed: false },
-                include: { invoice: true },
+                include: { invoice: { include: { lines: true } } },
               },
             },
             orderBy: { paidAt: 'asc' },
@@ -1007,7 +1026,7 @@ export class FinanceAnalyticsService {
             include: {
               allocations: {
                 where: { isReversed: false },
-                include: { invoice: true },
+                include: { invoice: { include: { lines: true } } },
               },
             },
             orderBy: { paidAt: 'asc' },

@@ -1512,6 +1512,13 @@ export class FeesService {
 
       // Check instant fee discount if provided
       const discountToApply = dto.discountAmount ? new Decimal(dto.discountAmount) : new Decimal(0);
+      const cycleNoteMatch = dto.notes ? dto.notes.match(/\[Cycle:\s*([^\]]+)\]/i) : null;
+      const requestedCycleLabel = cycleNoteMatch ? cycleNoteMatch[1].trim() : null;
+      const requestedCycleKeys = requestedCycleLabel
+        ? resolveCyclePeriodKeys(requestedCycleLabel)
+        : null;
+      const requestedParsedCycle = requestedCycleKeys?.parsedCycle ?? null;
+
       if (discountToApply.gt(0)) {
         if (!dto.discountReason || !dto.discountReason.trim()) {
           throw new BadRequestException('Discount reason is mandatory when a discount amount is applied');
@@ -1537,6 +1544,35 @@ export class FeesService {
 
             if (targetEnrollment) {
               const classId = targetEnrollment.batch.class.id;
+              if (requestedParsedCycle) {
+                const cycleExistingInvs = await tx.feeInvoice.findMany({
+                  where: {
+                    studentId: dto.studentId,
+                    classId,
+                    status: { not: InvoiceStatus.CANCELLED },
+                  },
+                  include: {
+                    lines: true,
+                    allocations: { where: { isReversed: false }, include: { payment: true } },
+                  },
+                });
+                const matchingCycleInvs = cycleExistingInvs.filter((inv) =>
+                  isInvoiceInBillingCycle(inv, requestedParsedCycle),
+                );
+                const openMatch = matchingCycleInvs.find((inv) =>
+                  ([InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL] as InvoiceStatus[]).includes(inv.status),
+                );
+                if (openMatch) {
+                  allocItem.invoiceId = openMatch.id;
+                  continue;
+                }
+                const paidMatch = matchingCycleInvs.find((inv) => inv.status === InvoiceStatus.PAID);
+                if (paidMatch) {
+                  throw new BadRequestException(
+                    `Fees for ${requestedCycleKeys?.cycleLabel || requestedCycleLabel} (${targetEnrollment.batch.class.name}) are already PAID. Please select another Billing Cycle.`,
+                  );
+                }
+              }
               const classEnrollments = activeEnrollments.filter((e) => e.batch.class.id === classId);
               const subjectIds = classEnrollments.map((e) => e.subjectId).filter(Boolean) as string[];
 
@@ -1632,6 +1668,10 @@ export class FeesService {
         for (const allocItem of dto.allocations) {
           const inv = await tx.feeInvoice.findUnique({
             where: { id: allocItem.invoiceId },
+            include: {
+              lines: true,
+              allocations: { where: { isReversed: false }, include: { payment: true } },
+            },
           });
 
           if (!inv) {
@@ -1641,6 +1681,15 @@ export class FeesService {
           if (inv.studentId !== dto.studentId) {
             throw new BadRequestException(
               `Invoice ${inv.invoiceNumber} does not belong to student ${dto.studentId}`,
+            );
+          }
+
+          if (
+            requestedCycleKeys?.parsedCycle &&
+            !isInvoiceInBillingCycle(inv, requestedCycleKeys.parsedCycle)
+          ) {
+            throw new BadRequestException(
+              `Invoice ${inv.invoiceNumber} (${inv.billingPeriod}) does not match selected billing cycle "${requestedCycleKeys.cycleLabel}". Please reload and select the matching month.`,
             );
           }
 
@@ -1745,25 +1794,48 @@ export class FeesService {
       }
       // Branch B: Single targeted invoice or FIFO fallback
       else {
-        let targetInvoice = null;
-        if (dto.invoiceId) {
+        let targetInvoice: any = null;
+        if (dto.invoiceId && !dto.invoiceId.startsWith('rule-')) {
           targetInvoice = await tx.feeInvoice.findFirst({
             where: {
               id: dto.invoiceId,
               studentId: dto.studentId,
               status: { in: [InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL] },
             },
+            include: {
+              lines: true,
+              allocations: { where: { isReversed: false }, include: { payment: true } },
+            },
           });
+          if (
+            targetInvoice &&
+            requestedCycleKeys?.parsedCycle &&
+            !isInvoiceInBillingCycle(targetInvoice, requestedCycleKeys.parsedCycle)
+          ) {
+            throw new BadRequestException(
+              `Selected invoice ${targetInvoice.invoiceNumber} (${targetInvoice.billingPeriod}) does not belong to billing cycle "${requestedCycleKeys.cycleLabel}". Please reload and verify the month.`,
+            );
+          }
         }
 
-        const openInvoices = await tx.feeInvoice.findMany({
+        const allOpenInvoices = await tx.feeInvoice.findMany({
           where: {
             studentId: dto.studentId,
             status: { in: [InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL] },
             ...(dto.invoiceId ? { id: { not: dto.invoiceId } } : {}),
           },
+          include: {
+            lines: true,
+            allocations: { where: { isReversed: false }, include: { payment: true } },
+          },
           orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }],
         });
+
+        const openInvoices = requestedParsedCycle
+          ? allOpenInvoices.filter((inv) =>
+              isInvoiceInBillingCycle(inv, requestedParsedCycle),
+            )
+          : allOpenInvoices;
 
         let queue = targetInvoice ? [targetInvoice, ...openInvoices] : openInvoices;
 
@@ -1840,7 +1912,12 @@ export class FeesService {
                 where: { id: inv.id },
                 data: {
                   courseFeeConfigId: ruleConfig.id,
-                  billingPeriod: ruleConfig.billingPeriod || inv.billingPeriod,
+                  billingPeriod:
+                    requestedCycleKeys?.cycleLabel ||
+                    (inv.billingPeriod && inv.billingPeriod.toUpperCase() !== 'MONTHLY'
+                      ? inv.billingPeriod
+                      : ruleConfig.billingPeriod) ||
+                    inv.billingPeriod,
                   totalAmount: expectedTotal,
                   discountAmount: expectedDiscount,
                   balanceAmount: expectedBalance,
@@ -1856,19 +1933,44 @@ export class FeesService {
         queue = syncedQueue;
 
         // If no pre-created invoice exists or a rule placeholder was targeted, resolve fee rules on the payment!
+        let alreadyPaidForCycleCount = 0;
         if (queue.length === 0 || (dto.invoiceId && dto.invoiceId.startsWith('rule-'))) {
           for (const [classId, enrollments] of enrolledClassesMap.entries()) {
             if (remainingToAllocate.lte(0)) break;
 
-            // Don't recreate invoice if one already exists for this class
-            const hasExisting = queue.some((inv) => inv.classId === classId) ||
-              (await tx.feeInvoice.findFirst({
+            // Don't recreate invoice if one already exists for this class in the selected billing cycle
+            let hasExisting = queue.some((inv) => inv.classId === classId);
+            if (!hasExisting) {
+              const classInvoices = await tx.feeInvoice.findMany({
                 where: {
                   studentId: dto.studentId,
                   classId,
-                  status: { in: [InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL] },
+                  status: { not: InvoiceStatus.CANCELLED },
                 },
-              }));
+                include: {
+                  lines: true,
+                  allocations: { where: { isReversed: false }, include: { payment: true } },
+                },
+              });
+              const matchingCycleInvs = requestedParsedCycle
+                ? classInvoices.filter((inv) =>
+                    isInvoiceInBillingCycle(inv, requestedParsedCycle),
+                  )
+                : classInvoices;
+
+              hasExisting = matchingCycleInvs.some((inv) =>
+                ([InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL] as InvoiceStatus[]).includes(inv.status),
+              );
+              if (!hasExisting && requestedCycleKeys?.parsedCycle) {
+                const alreadyPaidInCycle = matchingCycleInvs.some(
+                  (inv) => inv.status === InvoiceStatus.PAID,
+                );
+                if (alreadyPaidInCycle) {
+                  alreadyPaidForCycleCount += 1;
+                  hasExisting = true;
+                }
+              }
+            }
             if (hasExisting) continue;
 
             const primaryEn = enrollments[0];
@@ -2021,6 +2123,16 @@ export class FeesService {
             remainingToAllocate = remainingToAllocate.sub(allocationAmount);
           }
         }
+
+        if (
+          queue.length === 0 &&
+          alreadyPaidForCycleCount > 0 &&
+          requestedCycleKeys?.parsedCycle
+        ) {
+          throw new BadRequestException(
+            `Fees for ${requestedCycleKeys.cycleLabel} are already fully PAID for this student. Please select another Billing Cycle.`,
+          );
+        }
       }
 
       // 4. Record audit log
@@ -2041,15 +2153,30 @@ export class FeesService {
         },
       });
 
-      // 5. Calculate faculty revenue pool & auditable salary ledger
+      // 5. Calculate faculty revenue pool & auditable salary ledger (strictly scoped to selected payPeriod)
       await this.salaryService.calculatePaymentSalaryRevenue(payment.id, tx);
+      const fallbackPaidAtPeriod = `${payment.paidAt.getFullYear()}-${String(payment.paidAt.getMonth() + 1).padStart(2, '0')}`;
       for (const alloc of allocatedRecords) {
+        let allocPayPeriod = requestedCycleKeys?.payPeriod || '';
+        if (!allocPayPeriod && alloc.invoiceId) {
+          const allocInv = await tx.feeInvoice.findUnique({
+            where: { id: alloc.invoiceId },
+            select: { billingPeriod: true, configurationSnapshot: true },
+          });
+          const invCycleRaw =
+            (allocInv?.configurationSnapshot && typeof allocInv.configurationSnapshot === 'object'
+              ? (allocInv.configurationSnapshot as any).billingCycle
+              : null) || allocInv?.billingPeriod;
+          const invKeys = invCycleRaw ? resolveCyclePeriodKeys(invCycleRaw) : null;
+          allocPayPeriod = invKeys?.payPeriod || '';
+        }
         await this.salaryService.accrueForPayment(
           {
             paymentId: payment.id,
             studentId: student.id,
             allocatedAmount: alloc.allocatedAmount,
             invoiceId: alloc.invoiceId,
+            payPeriod: allocPayPeriod || fallbackPaidAtPeriod,
           },
           tx,
         );
