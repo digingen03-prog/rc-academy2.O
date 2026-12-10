@@ -330,3 +330,30 @@ export class SkipStudentFeeDto {
   @IsString()
   notes?: string;
 }
+
+export class UpdatePaymentDto {
+  @IsOptional()
+  @IsNumber()
+  @Min(0.01, { message: 'Amount must be greater than zero' })
+  amount?: number;
+
+  @IsOptional()
+  @IsEnum(PaymentMethod, { message: 'Invalid payment method' })
+  paymentMethod?: PaymentMethod;
+
+  @IsOptional()
+  @IsString()
+  reference?: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  @IsOptional()
+  @IsString()
+  billingCycle?: string;
+
+  @IsOptional()
+  @IsString()
+  paidAt?: string;
+}

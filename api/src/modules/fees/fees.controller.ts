@@ -28,6 +28,7 @@ import {
   CreateCourseInvoiceDto,
   ApplyFeeAdjustmentDto,
   SkipStudentFeeDto,
+  UpdatePaymentDto,
 } from './dto/course-fee.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -326,6 +327,25 @@ export class FeesController {
   @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
   async recordPayment(@Body() dto: RecordPaymentDto, @CurrentUser('id') actorId: string) {
     return this.feesService.recordPayment(dto, actorId);
+  }
+
+  @Patch('payments/:id')
+  @Roles(UserRoleType.SUPER_ADMIN)
+  async updatePayment(
+    @Param('id') id: string,
+    @Body() dto: UpdatePaymentDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.feesService.updatePaymentById(id, dto, actorId);
+  }
+
+  @Delete('payments/:id')
+  @Roles(UserRoleType.SUPER_ADMIN)
+  async deletePayment(
+    @Param('id') id: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.feesService.deletePaymentById(id, actorId);
   }
 
   @Post('payments/:id/reverse')

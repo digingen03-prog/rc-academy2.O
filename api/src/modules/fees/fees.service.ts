@@ -20,6 +20,7 @@ import {
   CreateCourseInvoiceDto,
   ApplyFeeAdjustmentDto,
   SkipStudentFeeDto,
+  UpdatePaymentDto,
 } from './dto/course-fee.dto';
 import { InvoiceStatus, PaymentStatus, FeeAdjustmentType, Prisma } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/library';
@@ -3915,6 +3916,418 @@ export class FeesService {
         await this.s3StorageService.deleteFile(proofKey);
       } catch (err: any) {
         this.logger.warn(`Could not delete storage file ${proofKey}: ${err.message}`);
+      }
+    }
+
+    return result;
+  }
+
+  async updatePaymentById(id: string, dto: UpdatePaymentDto, actorId?: string) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id },
+      include: {
+        allocations: {
+          where: { isReversed: false },
+          include: { invoice: true },
+          orderBy: { id: 'asc' },
+        },
+      },
+    });
+
+    if (!payment) {
+      throw new NotFoundException(`Payment with ID ${id} not found`);
+    }
+
+    if (payment.status === PaymentStatus.REVERSED) {
+      throw new BadRequestException(`Reversed payment ${payment.receiptNumber} cannot be edited`);
+    }
+
+    const oldAmount = new Decimal(payment.amount);
+    const nextAmount =
+      dto.amount !== undefined && dto.amount !== null
+        ? new Decimal(dto.amount).toDecimalPlaces(2)
+        : oldAmount;
+
+    if (nextAmount.lte(0)) {
+      throw new BadRequestException('Payment amount must be greater than zero');
+    }
+
+    const amountChanged = !nextAmount.equals(oldAmount);
+
+    let nextPaidAt = payment.paidAt;
+    let paidAtChanged = false;
+    if (dto.paidAt !== undefined && dto.paidAt.trim() !== '') {
+      const parsedDate = new Date(dto.paidAt);
+      if (Number.isNaN(parsedDate.getTime())) {
+        throw new BadRequestException('Invalid payment date provided');
+      }
+      paidAtChanged = parsedDate.getTime() !== payment.paidAt.getTime();
+      nextPaidAt = parsedDate;
+    }
+
+    const oldCycleMatch = payment.notes ? payment.notes.match(/\[Cycle:\s*([^\]]+)\]/i) : null;
+    const oldCycleRaw =
+      oldCycleMatch?.[1]?.trim() ||
+      (payment.allocations[0]?.invoice?.configurationSnapshot as any)?.billingCycle ||
+      payment.allocations[0]?.invoice?.billingPeriod ||
+      null;
+    const oldPayPeriod =
+      (oldCycleRaw ? resolveCyclePeriodKeys(oldCycleRaw).payPeriod : null) ||
+      `${payment.paidAt.getFullYear()}-${String(payment.paidAt.getMonth() + 1).padStart(2, '0')}`;
+
+    let cycleChanged = false;
+    let resolvedNextCycleLabel: string | null = null;
+    let resolvedNextPayPeriod = oldPayPeriod;
+
+    if (dto.billingCycle !== undefined && dto.billingCycle.trim() !== '') {
+      const cycleKeys = resolveCyclePeriodKeys(dto.billingCycle);
+      if (!cycleKeys.parsedCycle || !cycleKeys.payPeriod || !cycleKeys.cycleLabel) {
+        throw new BadRequestException(
+          'Please select a valid monthly Billing Cycle (e.g. November 2026)',
+        );
+      }
+      resolvedNextCycleLabel = cycleKeys.cycleLabel;
+      resolvedNextPayPeriod = cycleKeys.payPeriod;
+      cycleChanged = resolvedNextPayPeriod !== oldPayPeriod;
+    } else if (paidAtChanged && !oldCycleMatch) {
+      resolvedNextPayPeriod = `${nextPaidAt.getFullYear()}-${String(nextPaidAt.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    let nextNotes = dto.notes !== undefined ? dto.notes.trim() : payment.notes || '';
+    if (resolvedNextCycleLabel) {
+      if (/\[Cycle:\s*[^\]]+\]/i.test(nextNotes)) {
+        nextNotes = nextNotes.replace(/\[Cycle:\s*[^\]]+\]/i, `[Cycle: ${resolvedNextCycleLabel}]`);
+      } else {
+        nextNotes = [`[Cycle: ${resolvedNextCycleLabel}]`, nextNotes].filter(Boolean).join(' ');
+      }
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      if ((amountChanged || cycleChanged) && (tx as any).staffSalaryLedger?.count) {
+        const paidSalaryCount = await (tx as any).staffSalaryLedger.count({
+          where: { paymentId: id, status: 'PAID', isReversed: false },
+        });
+        if (paidSalaryCount > 0) {
+          throw new BadRequestException(
+            'Cannot edit amount or billing cycle because linked faculty salary payout has already been PAID.',
+          );
+        }
+      }
+
+      const activeAllocs = payment.allocations || [];
+      const allocOldSum = activeAllocs.reduce(
+        (sum, a) => sum.add(a.allocatedAmount),
+        new Decimal(0),
+      );
+
+      if (amountChanged && activeAllocs.length > 0) {
+        let remainingNew = nextAmount;
+        for (let i = 0; i < activeAllocs.length; i++) {
+          const alloc = activeAllocs[i];
+          const inv = alloc.invoice;
+          const oldAllocAmt = new Decimal(alloc.allocatedAmount);
+
+          const targetAllocAmt =
+            i === activeAllocs.length - 1
+              ? remainingNew
+              : allocOldSum.gt(0)
+                ? nextAmount.mul(oldAllocAmt).div(allocOldSum).toDecimalPlaces(2)
+                : nextAmount.div(activeAllocs.length).toDecimalPlaces(2);
+
+          if (targetAllocAmt.lt(0)) {
+            throw new BadRequestException('Calculated allocation amount cannot be negative');
+          }
+
+          if (inv) {
+            const maxInvAllowed = inv.balanceAmount.add(oldAllocAmt);
+            if (targetAllocAmt.gt(maxInvAllowed)) {
+              throw new BadRequestException(
+                `Updated amount (₹${targetAllocAmt.toString()}) exceeds invoice ${inv.invoiceNumber} payable limit (₹${maxInvAllowed.toString()}).`,
+              );
+            }
+
+            const newInvPaid = Decimal.max(0, inv.paidAmount.sub(oldAllocAmt).add(targetAllocAmt));
+            const newInvBalance = Decimal.max(
+              0,
+              inv.balanceAmount.add(oldAllocAmt).sub(targetAllocAmt),
+            );
+            const newInvStatus = newInvBalance.lte(0)
+              ? InvoiceStatus.PAID
+              : newInvPaid.gt(0)
+                ? InvoiceStatus.PARTIAL
+                : InvoiceStatus.UNPAID;
+
+            await tx.feeInvoice.update({
+              where: { id: inv.id },
+              data: {
+                paidAmount: newInvPaid,
+                balanceAmount: newInvBalance,
+                status: newInvStatus,
+                ...(resolvedNextCycleLabel
+                  ? {
+                      billingPeriod: resolvedNextCycleLabel,
+                      configurationSnapshot: {
+                        ...((inv.configurationSnapshot && typeof inv.configurationSnapshot === 'object'
+                          ? (inv.configurationSnapshot as Record<string, any>)
+                          : {})),
+                        billingCycle: resolvedNextCycleLabel,
+                      },
+                    }
+                  : {}),
+              },
+            });
+          }
+
+          await tx.paymentAllocation.update({
+            where: { id: alloc.id },
+            data: { allocatedAmount: targetAllocAmt },
+          });
+
+          remainingNew = remainingNew.sub(targetAllocAmt);
+        }
+      } else if (resolvedNextCycleLabel && activeAllocs.length > 0) {
+        for (const alloc of activeAllocs) {
+          const inv = alloc.invoice;
+          if (!inv) continue;
+          await tx.feeInvoice.update({
+            where: { id: inv.id },
+            data: {
+              billingPeriod: resolvedNextCycleLabel,
+              configurationSnapshot: {
+                ...((inv.configurationSnapshot && typeof inv.configurationSnapshot === 'object'
+                  ? (inv.configurationSnapshot as Record<string, any>)
+                  : {})),
+                billingCycle: resolvedNextCycleLabel,
+              },
+            },
+          });
+        }
+      }
+
+      const updatedPayment = await tx.payment.update({
+        where: { id },
+        data: {
+          amount: nextAmount,
+          paymentMethod: dto.paymentMethod ?? payment.paymentMethod,
+          reference:
+            dto.reference !== undefined ? dto.reference.trim() || null : payment.reference,
+          notes: nextNotes || null,
+          paidAt: nextPaidAt,
+        },
+      });
+
+      if (amountChanged || cycleChanged || paidAtChanged) {
+        if ((tx as any).staffSalaryLedger?.deleteMany) {
+          await (tx as any).staffSalaryLedger.deleteMany({
+            where: { paymentId: id, isReversed: false, status: { not: 'PAID' } },
+          });
+        }
+        if ((tx as any).paymentRevenueException?.deleteMany) {
+          await (tx as any).paymentRevenueException.deleteMany({ where: { paymentId: id } });
+        }
+        if (this.salaryService?.calculatePaymentSalaryRevenue) {
+          await this.salaryService.calculatePaymentSalaryRevenue(id, tx);
+        }
+
+        if ((tx as any).staffAccrualLedger?.findMany) {
+          if (cycleChanged || amountChanged) {
+            const oldLedgers = await (tx as any).staffAccrualLedger.findMany({
+              where: { studentId: payment.studentId, payPeriod: oldPayPeriod, type: 'ACCRUAL' },
+            });
+            for (const l of oldLedgers) {
+              const cur = new Decimal(l.studentFeePaid || 0);
+              const updatedPaid = cycleChanged
+                ? Decimal.max(0, cur.sub(oldAmount))
+                : Decimal.max(0, cur.sub(oldAmount).add(nextAmount));
+              await (tx as any).staffAccrualLedger.update({
+                where: { id: l.id },
+                data: { studentFeePaid: updatedPaid },
+              });
+            }
+
+            if (cycleChanged) {
+              const newLedgers = await (tx as any).staffAccrualLedger.findMany({
+                where: {
+                  studentId: payment.studentId,
+                  payPeriod: resolvedNextPayPeriod,
+                  type: 'ACCRUAL',
+                },
+              });
+              for (const l of newLedgers) {
+                const cur = new Decimal(l.studentFeePaid || 0);
+                await (tx as any).staffAccrualLedger.update({
+                  where: { id: l.id },
+                  data: { studentFeePaid: cur.add(nextAmount) },
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if ((tx as any).auditLog?.create) {
+        await (tx as any).auditLog.create({
+          data: {
+            actorId: actorId || payment.recordedById,
+            action: 'PAYMENT_UPDATED_BY_SUPER_ADMIN',
+            entityType: 'Payment',
+            entityId: id,
+            details: {
+              receiptNumber: payment.receiptNumber,
+              before: {
+                amount: oldAmount.toString(),
+                paymentMethod: payment.paymentMethod,
+                reference: payment.reference,
+                payPeriod: oldPayPeriod,
+                paidAt: payment.paidAt.toISOString(),
+              },
+              after: {
+                amount: nextAmount.toString(),
+                paymentMethod: updatedPayment.paymentMethod,
+                reference: updatedPayment.reference,
+                payPeriod: resolvedNextPayPeriod,
+                paidAt: updatedPayment.paidAt.toISOString(),
+              },
+            },
+          },
+        });
+      }
+
+      this.logger.log(
+        `Payment ${payment.receiptNumber} (${id}) updated by Super Admin ${actorId || ''}: ₹${oldAmount.toString()} -> ₹${nextAmount.toString()} (${oldPayPeriod} -> ${resolvedNextPayPeriod}).`,
+      );
+
+      return {
+        success: true,
+        payment: updatedPayment,
+        message: `Payment ${payment.receiptNumber} updated successfully.`,
+      };
+    });
+  }
+
+  async deletePaymentById(id: string, actorId?: string) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id },
+      include: {
+        allocations: {
+          include: { invoice: true },
+        },
+      },
+    });
+
+    if (!payment) {
+      throw new NotFoundException(`Payment with ID ${id} not found`);
+    }
+
+    const proofKeyToDelete = payment.proofObjectKey;
+    const cycleMatch = payment.notes ? payment.notes.match(/\[Cycle:\s*([^\]]+)\]/i) : null;
+    const cycleRaw =
+      cycleMatch?.[1]?.trim() ||
+      (payment.allocations[0]?.invoice?.configurationSnapshot as any)?.billingCycle ||
+      payment.allocations[0]?.invoice?.billingPeriod ||
+      null;
+    const targetPayPeriod =
+      (cycleRaw ? resolveCyclePeriodKeys(cycleRaw).payPeriod : null) ||
+      `${payment.paidAt.getFullYear()}-${String(payment.paidAt.getMonth() + 1).padStart(2, '0')}`;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      if ((tx as any).staffSalaryLedger?.count) {
+        const paidSalaryCount = await (tx as any).staffSalaryLedger.count({
+          where: { paymentId: id, status: 'PAID', isReversed: false },
+        });
+        if (paidSalaryCount > 0) {
+          throw new BadRequestException(
+            `Cannot delete payment ${payment.receiptNumber} because linked faculty salary payout has already been PAID.`,
+          );
+        }
+      }
+
+      // 1. Restore balances on linked invoices for all non-reversed allocations
+      for (const alloc of payment.allocations) {
+        if (alloc.isReversed || !alloc.invoice) continue;
+        const inv = alloc.invoice;
+        const restoredPaid = Decimal.max(0, inv.paidAmount.sub(alloc.allocatedAmount));
+        const restoredBalance = Decimal.min(
+          inv.totalAmount,
+          inv.balanceAmount.add(alloc.allocatedAmount),
+        );
+        const restoredStatus = restoredPaid.lte(0)
+          ? InvoiceStatus.UNPAID
+          : restoredBalance.lte(0)
+            ? InvoiceStatus.PAID
+            : InvoiceStatus.PARTIAL;
+
+        await tx.feeInvoice.update({
+          where: { id: inv.id },
+          data: {
+            paidAmount: restoredPaid,
+            balanceAmount: restoredBalance,
+            status: restoredStatus,
+          },
+        });
+      }
+
+      // 2. Clean up linked salary ledgers & exceptions
+      if ((tx as any).staffSalaryLedger?.deleteMany) {
+        await (tx as any).staffSalaryLedger.deleteMany({ where: { paymentId: id } });
+      }
+      if ((tx as any).paymentRevenueException?.deleteMany) {
+        await (tx as any).paymentRevenueException.deleteMany({ where: { paymentId: id } });
+      }
+
+      // 3. Decrement StaffAccrualLedger studentFeePaid for the payment cycle if active
+      if (payment.status === PaymentStatus.COMPLETED && (tx as any).staffAccrualLedger?.findMany) {
+        const accrualLedgers = await (tx as any).staffAccrualLedger.findMany({
+          where: { studentId: payment.studentId, payPeriod: targetPayPeriod, type: 'ACCRUAL' },
+        });
+        for (const l of accrualLedgers) {
+          const curPaid = new Decimal(l.studentFeePaid || 0);
+          await (tx as any).staffAccrualLedger.update({
+            where: { id: l.id },
+            data: { studentFeePaid: Decimal.max(0, curPaid.sub(payment.amount)) },
+          });
+        }
+      }
+
+      // 4. Delete allocations & payment row
+      await tx.paymentAllocation.deleteMany({ where: { paymentId: id } });
+      await tx.payment.delete({ where: { id } });
+
+      // 5. Write audit log
+      if ((tx as any).auditLog?.create) {
+        await (tx as any).auditLog.create({
+          data: {
+            actorId: actorId || payment.recordedById,
+            action: 'PAYMENT_DELETED_BY_SUPER_ADMIN',
+            entityType: 'Payment',
+            entityId: id,
+            details: {
+              receiptNumber: payment.receiptNumber,
+              studentId: payment.studentId,
+              amount: payment.amount.toString(),
+              paymentMethod: payment.paymentMethod,
+              payPeriod: targetPayPeriod,
+              allocationsRestored: payment.allocations.filter((a) => !a.isReversed).length,
+            },
+          },
+        });
+      }
+
+      this.logger.log(
+        `Payment ${payment.receiptNumber} (${id}, ₹${payment.amount.toString()}) deleted by Super Admin ${actorId || ''}.`,
+      );
+
+      return {
+        success: true,
+        message: `Payment ${payment.receiptNumber} (₹${Number(payment.amount).toLocaleString('en-IN')}) deleted and invoice balance restored.`,
+      };
+    });
+
+    if (proofKeyToDelete) {
+      try {
+        await this.s3StorageService.deleteFile(proofKeyToDelete);
+      } catch (err: any) {
+        this.logger.warn(`Could not delete storage file ${proofKeyToDelete}: ${err.message}`);
       }
     }
 

@@ -261,6 +261,32 @@ export default function FeesPage() {
   const [paymentDiscountReason, setPaymentDiscountReason] = useState<string>('');
   const [discountError, setDiscountError] = useState<string | null>(null);
 
+  // Super Admin Payment Edit & Delete States
+  const [editingPaymentTarget, setEditingPaymentTarget] = useState<{
+    id: string;
+    receiptNumber: string;
+    studentName: string;
+    status: string;
+  } | null>(null);
+  const [editPaymentForm, setEditPaymentForm] = useState<{
+    amount: string;
+    paymentMethod: 'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CHEQUE';
+    billingCycle: string;
+    paidAt: string;
+    reference: string;
+    notes: string;
+  }>({
+    amount: '',
+    paymentMethod: 'UPI',
+    billingCycle: '',
+    paidAt: '',
+    reference: '',
+    notes: '',
+  });
+  const [savingPaymentEdit, setSavingPaymentEdit] = useState<boolean>(false);
+  const [editPaymentError, setEditPaymentError] = useState<string | null>(null);
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
+
   // Form States - Adjustment
   const [adjustmentInvoice, setAdjustmentInvoice] = useState<InvoiceRowItem | null>(null);
   const [adjustmentType, setAdjustmentType] = useState<'SCHOLARSHIP' | 'DISCOUNT' | 'CREDIT_ADJUSTMENT' | 'WAIVER' | 'CORRECTION'>('SCHOLARSHIP');
@@ -2161,6 +2187,131 @@ export default function FeesPage() {
     }
   };
 
+  // Super Admin: Open Edit Payment Details Modal
+  const handleOpenEditPayment = (payment: {
+    id: string;
+    receiptNumber: string;
+    studentName?: string;
+    amount: number;
+    paymentMethod: string;
+    cycle?: string | null;
+    paidAt: string;
+    reference?: string | null;
+    notes?: string | null;
+    status: string;
+  }) => {
+    if (!isSuperAdmin) {
+      alert('Access Restricted: Only Super Admin can edit payment details.');
+      return;
+    }
+    const notesStr = String(payment.notes || '');
+    const cycleMatch = notesStr.match(/\[Cycle:\s*([^\]]+)\]/i);
+    const extractedCycle = payment.cycle || cycleMatch?.[1]?.trim() || '';
+    const paidDateObj = payment.paidAt ? new Date(payment.paidAt) : null;
+    const paidDateInput =
+      paidDateObj && !Number.isNaN(paidDateObj.getTime())
+        ? `${paidDateObj.getFullYear()}-${String(paidDateObj.getMonth() + 1).padStart(2, '0')}-${String(paidDateObj.getDate()).padStart(2, '0')}`
+        : '';
+    const allowedMethod = (['UPI', 'CASH', 'BANK_TRANSFER', 'CHEQUE'] as const).includes(
+      payment.paymentMethod as any,
+    )
+      ? (payment.paymentMethod as 'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CHEQUE')
+      : 'UPI';
+
+    setEditingPaymentTarget({
+      id: payment.id,
+      receiptNumber: payment.receiptNumber,
+      studentName: payment.studentName || selectedStudentDetail?.student?.name || 'Student',
+      status: payment.status,
+    });
+    setEditPaymentForm({
+      amount: String(payment.amount ?? ''),
+      paymentMethod: allowedMethod,
+      billingCycle: extractedCycle,
+      paidAt: paidDateInput,
+      reference: payment.reference || '',
+      notes: notesStr,
+    });
+    setEditPaymentError(null);
+  };
+
+  // Super Admin: Submit Updated Payment Details
+  const handleSavePaymentEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !editingPaymentTarget) return;
+
+    const amt = Number(editPaymentForm.amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setEditPaymentError('Please enter a valid payment amount greater than ₹0.');
+      return;
+    }
+
+    try {
+      setSavingPaymentEdit(true);
+      setEditPaymentError(null);
+
+      const res: any = await ApiClient.fetch(`/fees/payments/${editingPaymentTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          amount: Math.round(amt * 100) / 100,
+          paymentMethod: editPaymentForm.paymentMethod,
+          billingCycle: editPaymentForm.billingCycle || undefined,
+          paidAt: editPaymentForm.paidAt ? new Date(`${editPaymentForm.paidAt}T12:00:00`).toISOString() : undefined,
+          reference: editPaymentForm.reference.trim(),
+          notes: editPaymentForm.notes.trim(),
+        }),
+      });
+
+      setSuccessMsg(
+        res?.message || `Payment ${editingPaymentTarget.receiptNumber} updated successfully.`,
+      );
+      setEditingPaymentTarget(null);
+      await reloadAll();
+      if (selectedStudentDetail) {
+        await handleOpenStudentDetail(selectedStudentDetail.student.id);
+      }
+    } catch (err: any) {
+      setEditPaymentError(err?.message || 'Failed to update payment details');
+    } finally {
+      setSavingPaymentEdit(false);
+    }
+  };
+
+  // Super Admin: Delete Payment Record & Restore Invoice Balance
+  const handleDeletePayment = async (
+    paymentId: string,
+    receiptNumber: string,
+    amount: number = 0,
+  ) => {
+    if (!isSuperAdmin) {
+      alert('Access Restricted: Only Super Admin can delete payment records.');
+      return;
+    }
+
+    const ok = window.confirm(
+      `Are you sure you want to permanently DELETE payment receipt "${receiptNumber}" (₹${amount.toLocaleString()})?\n\nThis will restore the student's invoice balance, clear the receipt and attached proof, and adjust unsettled staff accruals. This action cannot be undone.`,
+    );
+    if (!ok) return;
+
+    try {
+      setDeletingPaymentId(paymentId);
+      const res: any = await ApiClient.fetch(`/fees/payments/${paymentId}`, {
+        method: 'DELETE',
+      });
+      setSuccessMsg(
+        res?.message || `Payment ${receiptNumber} deleted and invoice balance restored.`,
+      );
+      await reloadAll();
+      if (selectedStudentDetail) {
+        await handleOpenStudentDetail(selectedStudentDetail.student.id);
+      }
+    } catch (err: any) {
+      alert(`Failed to delete payment: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setDeletingPaymentId(null);
+    }
+  };
+
   // Delete Course Fee Rule
   const handleDeleteFeeConfig = async (configId: string, configName: string) => {
     if (!window.confirm(`Are you sure you want to delete fee rule "${configName}"? This action cannot be undone.`)) {
@@ -3977,6 +4128,7 @@ export default function FeesPage() {
                                 <Button
                                   size="sm"
                                   variant="outline"
+                                  title="Reverse Payment"
                                   onClick={() => {
                                     setReversalTarget(pay);
                                     setReversalReason('');
@@ -3985,6 +4137,44 @@ export default function FeesPage() {
                                 >
                                   <RotateCcw className="w-3.5 h-3.5 text-red-500" />
                                 </Button>
+                              )}
+
+                              {isSuperAdmin && (
+                                <>
+                                  {pay.status !== 'REVERSED' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenEditPayment({
+                                          id: pay.id,
+                                          receiptNumber: pay.receiptNumber,
+                                          studentName: `${pay.student.firstName} ${pay.student.lastName}`.trim(),
+                                          amount: pay.amount,
+                                          paymentMethod: pay.paymentMethod,
+                                          paidAt: pay.paidAt,
+                                          reference: pay.reference,
+                                          notes: pay.notes,
+                                          status: pay.status,
+                                        })
+                                      }
+                                      className="p-1.5 rounded-lg border border-neutral-200 text-neutral-600 hover:text-[#FF8500] hover:border-[#FF8500] hover:bg-orange-50 transition cursor-pointer"
+                                      title={`Edit payment ${pay.receiptNumber} (Super Admin Only)`}
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDeletePayment(pay.id, pay.receiptNumber, pay.amount)
+                                    }
+                                    disabled={deletingPaymentId === pay.id}
+                                    className="p-1.5 rounded-lg border border-neutral-200 text-neutral-500 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition cursor-pointer disabled:opacity-50"
+                                    title={`Delete payment ${pay.receiptNumber} (Super Admin Only)`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
                               )}
                             </div>
                           </td>
@@ -5565,6 +5755,47 @@ export default function FeesPage() {
                             <Badge variant={p.status === 'COMPLETED' ? 'success' : 'error'}>
                               {p.status}
                             </Badge>
+
+                            {isSuperAdmin && (
+                              <div className="flex items-center gap-1 ml-1">
+                                {p.status !== 'REVERSED' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenEditPayment({
+                                        id: p.id,
+                                        receiptNumber: p.receiptNumber,
+                                        studentName: selectedStudentDetail.student.name,
+                                        amount: p.amount,
+                                        paymentMethod: p.paymentMethod,
+                                        cycle: p.cycle,
+                                        paidAt: p.paidAt,
+                                        reference: p.reference,
+                                        notes: p.notes,
+                                        status: p.status,
+                                      })
+                                    }
+                                    className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-600 hover:text-[#FF8500] hover:border-[#FF8500] hover:bg-orange-50 transition cursor-pointer"
+                                    title={`Edit payment ${p.receiptNumber} (Super Admin Only)`}
+                                    aria-label={`Edit payment ${p.receiptNumber}`}
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDeletePayment(p.id, p.receiptNumber, p.amount)
+                                  }
+                                  disabled={deletingPaymentId === p.id}
+                                  className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-500 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition cursor-pointer disabled:opacity-50"
+                                  title={`Delete payment ${p.receiptNumber} (Super Admin Only)`}
+                                  aria-label={`Delete payment ${p.receiptNumber}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -5879,9 +6110,63 @@ export default function FeesPage() {
                                     </span>
                                     <span className="text-neutral-400">({alloc.paymentMethod})</span>
                                   </div>
-                                  <strong className="font-mono text-black">
-                                    ₹{alloc.allocatedAmount.toLocaleString()}
-                                  </strong>
+                                  <div className="flex items-center gap-2">
+                                    <strong className="font-mono text-black">
+                                      ₹{alloc.allocatedAmount.toLocaleString()}
+                                    </strong>
+                                    {isSuperAdmin && (
+                                      <div className="flex items-center gap-1">
+                                        {(() => {
+                                          const matchedPay = selectedStudentDetail.payments?.find(
+                                            (mp) => mp.id === alloc.paymentId,
+                                          );
+                                          if (!matchedPay) return null;
+                                          return (
+                                            <>
+                                              {matchedPay.status !== 'REVERSED' && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleOpenEditPayment({
+                                                      id: matchedPay.id,
+                                                      receiptNumber: matchedPay.receiptNumber,
+                                                      studentName: selectedStudentDetail.student.name,
+                                                      amount: matchedPay.amount,
+                                                      paymentMethod: matchedPay.paymentMethod,
+                                                      cycle: matchedPay.cycle,
+                                                      paidAt: matchedPay.paidAt,
+                                                      reference: matchedPay.reference,
+                                                      notes: matchedPay.notes,
+                                                      status: matchedPay.status,
+                                                    })
+                                                  }
+                                                  className="p-1 rounded text-neutral-500 hover:text-[#FF8500] hover:bg-orange-50 transition cursor-pointer"
+                                                  title={`Edit payment ${alloc.receiptNumber} (Super Admin Only)`}
+                                                >
+                                                  <Pencil className="w-3 h-3" />
+                                                </button>
+                                              )}
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleDeletePayment(
+                                                    matchedPay.id,
+                                                    matchedPay.receiptNumber,
+                                                    matchedPay.amount,
+                                                  )
+                                                }
+                                                disabled={deletingPaymentId === matchedPay.id}
+                                                className="p-1 rounded text-neutral-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer disabled:opacity-50"
+                                                title={`Delete payment ${alloc.receiptNumber} (Super Admin Only)`}
+                                              >
+                                                <Trash2 className="w-3 h-3" />
+                                              </button>
+                                            </>
+                                          );
+                                        })()}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                               ))}
                             </div>
@@ -6248,6 +6533,158 @@ export default function FeesPage() {
                 </div>
               </div>
             </div>
+          )}
+        </Modal>
+
+        {/* ==================================================================== */}
+        {/* MODAL: SUPER ADMIN EDIT PAYMENT DETAILS */}
+        {/* ==================================================================== */}
+        <Modal
+          isOpen={Boolean(editingPaymentTarget)}
+          onClose={() => {
+            if (!savingPaymentEdit) {
+              setEditingPaymentTarget(null);
+              setEditPaymentError(null);
+            }
+          }}
+          title={`Edit Payment Details — ${editingPaymentTarget?.receiptNumber || ''}`}
+          description={`Super Admin access: Update paid amount, billing cycle, method, reference, or date for ${editingPaymentTarget?.studentName || 'student'}`}
+          maxWidth="lg"
+        >
+          {editingPaymentTarget && (
+            <form onSubmit={handleSavePaymentEdit} className="space-y-4">
+              {editPaymentError && (
+                <div className="flex items-start gap-2 p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 text-xs">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span className="font-medium">{editPaymentError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                    Paid Amount (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    required
+                    value={editPaymentForm.amount}
+                    onChange={(e) =>
+                      setEditPaymentForm((prev) => ({ ...prev, amount: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono font-bold border border-neutral-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF8500]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                    Billing Cycle (Month)
+                  </label>
+                  <select
+                    value={editPaymentForm.billingCycle}
+                    onChange={(e) =>
+                      setEditPaymentForm((prev) => ({ ...prev, billingCycle: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs font-semibold border border-neutral-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#FF8500]"
+                  >
+                    <option value="">Keep Existing Cycle</option>
+                    {BILLING_CYCLE_GROUPS.map((grp) => (
+                      <optgroup key={grp.group} label={grp.group}>
+                        {grp.options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                    Payment Method
+                  </label>
+                  <select
+                    value={editPaymentForm.paymentMethod}
+                    onChange={(e) =>
+                      setEditPaymentForm((prev) => ({
+                        ...prev,
+                        paymentMethod: e.target.value as 'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CHEQUE',
+                      }))
+                    }
+                    className="w-full px-3 py-2 text-xs font-semibold border border-neutral-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#FF8500]"
+                  >
+                    <option value="UPI">UPI</option>
+                    <option value="CASH">CASH</option>
+                    <option value="BANK_TRANSFER">BANK TRANSFER</option>
+                    <option value="CHEQUE">CHEQUE</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                    Payment Date
+                  </label>
+                  <input
+                    type="date"
+                    value={editPaymentForm.paidAt}
+                    onChange={(e) =>
+                      setEditPaymentForm((prev) => ({ ...prev, paidAt: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs font-mono border border-neutral-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF8500]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                  Transaction Reference / UTR #
+                </label>
+                <input
+                  type="text"
+                  value={editPaymentForm.reference}
+                  onChange={(e) =>
+                    setEditPaymentForm((prev) => ({ ...prev, reference: e.target.value }))
+                  }
+                  placeholder="Optional UTR / transaction ID"
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF8500]"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                  Notes / Remarks
+                </label>
+                <textarea
+                  rows={2}
+                  value={editPaymentForm.notes}
+                  onChange={(e) =>
+                    setEditPaymentForm((prev) => ({ ...prev, notes: e.target.value }))
+                  }
+                  placeholder="Payment remarks or cycle tag"
+                  className="w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FF8500]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-neutral-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={savingPaymentEdit}
+                  onClick={() => {
+                    setEditingPaymentTarget(null);
+                    setEditPaymentError(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={savingPaymentEdit}>
+                  {savingPaymentEdit ? 'Saving Changes...' : 'Save Payment Changes'}
+                </Button>
+              </div>
+            </form>
           )}
         </Modal>
 
