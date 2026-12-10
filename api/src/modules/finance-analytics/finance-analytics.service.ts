@@ -41,10 +41,51 @@ export class FinanceAnalyticsService {
     return targetMonth;
   }
 
+  private extractExplicitCycleMonth(text?: string | null): string | null {
+    const raw = String(text || '').trim().toLowerCase().replace(/,/g, '').replace(/\s+/g, ' ');
+    if (!raw) return null;
+
+    const ymMatch = raw.match(/\b(\d{4})-(\d{2})\b/);
+    if (ymMatch) {
+      const m = parseInt(ymMatch[2], 10);
+      if (m >= 1 && m <= 12) return `${ymMatch[1]}-${ymMatch[2]}`;
+    }
+
+    const months = [
+      'january', 'february', 'march', 'april', 'may', 'june',
+      'july', 'august', 'september', 'october', 'november', 'december',
+    ];
+    const shortMonths = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    const nameMatch = raw.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\s+(\d{4})\b/i);
+    if (nameMatch) {
+      const token = nameMatch[1].toLowerCase();
+      let idx = months.indexOf(token);
+      if (idx === -1) idx = shortMonths.indexOf(token);
+      if (idx >= 0) {
+        return `${nameMatch[2]}-${String(idx + 1).padStart(2, '0')}`;
+      }
+    }
+
+    return null;
+  }
+
+  private getInvoiceExplicitCycleMonth(invoice: any): string | null {
+    if (!invoice) return null;
+    const snapCycle =
+      invoice.configurationSnapshot && typeof invoice.configurationSnapshot === 'object'
+        ? (invoice.configurationSnapshot as any).billingCycle
+        : null;
+    return (
+      this.extractExplicitCycleMonth(snapCycle) ||
+      this.extractExplicitCycleMonth(invoice.billingPeriod)
+    );
+  }
+
   /**
    * Checks whether a completed Payment record belongs to the requested monthly cycle (YYYY-MM).
    * Priority 1: Explicit `[Cycle: Month Year]` tag in `payment.notes`.
-   * Priority 2: `payment.paidAt` falling within `targetMonth` when no explicit cycle tag is present.
+   * Priority 2: Linked invoice `billingCycle` / `billingPeriod` month when explicitly specified.
+   * Priority 3: `payment.paidAt` falling within `targetMonth` when no explicit cycle is specified.
    */
   private doesPaymentMatchMonthlyCycle(payment: any, targetMonth: string): boolean {
     if (!payment || payment.status !== 'COMPLETED' || payment.reversedAt) {
@@ -57,13 +98,26 @@ export class FinanceAnalyticsService {
 
     if (cycleMatch && cycleMatch[1]) {
       const normalizedNoteCycle = cycleMatch[1].trim().toLowerCase().replace(/,/g, '').replace(/\s+/g, ' ');
+      const extractedNoteMonth = this.extractExplicitCycleMonth(normalizedNoteCycle);
       if (
         normalizedNoteCycle === cycleLabel ||
-        normalizedNoteCycle === targetMonth.toLowerCase()
+        normalizedNoteCycle === targetMonth.toLowerCase() ||
+        extractedNoteMonth === targetMonth
       ) {
         return true;
       }
       return false;
+    }
+
+    const activeAllocs = Array.isArray(payment.allocations)
+      ? payment.allocations.filter((a: any) => !a.isReversed && a.invoice)
+      : [];
+    const invoiceMonths = activeAllocs
+      .map((a: any) => this.getInvoiceExplicitCycleMonth(a.invoice))
+      .filter(Boolean) as string[];
+
+    if (invoiceMonths.length > 0) {
+      return invoiceMonths.includes(targetMonth);
     }
 
     if (payment.paidAt) {
@@ -315,9 +369,17 @@ export class FinanceAnalyticsService {
         }
 
         const allocations = Array.isArray(p.allocations) ? p.allocations : [];
+        const hasExplicitNoteCycle =
+          typeof p.notes === 'string' && /\[Cycle:\s*[^\]]+\]/i.test(p.notes);
         if (allocations.length > 0) {
           for (const alloc of allocations) {
             if (alloc.isReversed) continue;
+            if (!hasExplicitNoteCycle) {
+              const allocInvMonth = this.getInvoiceExplicitCycleMonth(alloc.invoice);
+              if (allocInvMonth && allocInvMonth !== targetMonth) {
+                continue;
+              }
+            }
             const allocClassId = alloc.invoice?.classId;
             if (!allocClassId) continue;
             const key = `${p.studentId}::${allocClassId}`;
@@ -901,9 +963,15 @@ export class FinanceAnalyticsService {
       staffUser.lastName && staffUser.lastName !== '.' ? staffUser.lastName : '';
     const staffName =
       `${staffUser.firstName || ''} ${cleanLast}`.trim() || 'Staff Member';
-    const courses = (staffUser.staffAssignments || []).map((a: any) => ({
-      courseId: a.class.id,
-      courseName: a.class.name,
+    const courseMap = new Map<string, string>();
+    for (const a of staffUser.staffAssignments || []) {
+      if (a?.class?.id && a?.class?.name) {
+        courseMap.set(a.class.id, a.class.name);
+      }
+    }
+    const courses = Array.from(courseMap.entries()).map(([courseId, courseName]) => ({
+      courseId,
+      courseName,
     }));
 
     // 1. Fetch all ledgers for this staff & month
@@ -1015,10 +1083,18 @@ export class FinanceAnalyticsService {
         const paymentsList: any[] = [];
         if (studentCyclePayments.length > 0) {
           for (const p of studentCyclePayments) {
+            const hasExplicitNoteCycle =
+              typeof p.notes === 'string' && /\[Cycle:\s*[^\]]+\]/i.test(p.notes);
             const classAllocs = Array.isArray(p.allocations)
-              ? p.allocations.filter(
-                  (a: any) => !a.isReversed && (!classId || a.invoice?.classId === classId),
-                )
+              ? p.allocations.filter((a: any) => {
+                  if (a.isReversed) return false;
+                  if (classId && a.invoice?.classId !== classId) return false;
+                  if (!hasExplicitNoteCycle) {
+                    const invMonth = this.getInvoiceExplicitCycleMonth(a.invoice);
+                    if (invMonth && invMonth !== targetMonth) return false;
+                  }
+                  return true;
+                })
               : [];
             const amtPaidForClass =
               classAllocs.length > 0
@@ -1066,10 +1142,12 @@ export class FinanceAnalyticsService {
           });
         }
 
-        studentsMap.set(studentId, {
+        const studentCourseKey = `${studentId}::${classId || ''}`;
+        studentsMap.set(studentCourseKey, {
           studentId,
           studentName,
           studentCode,
+          courseId: classId || '',
           courseName,
           enrolledSubjects,
           tier: l.tier,
@@ -1121,7 +1199,8 @@ export class FinanceAnalyticsService {
         cumulative: runningSum,
       });
 
-      const studentInfo = studentsMap.get(l.studentId);
+      const studentCourseKey = `${l.studentId}::${l.assignment?.classId || ''}`;
+      const studentInfo = studentsMap.get(studentCourseKey) || studentsMap.get(l.studentId);
       const paidAmt = Number(l.studentFeePaid || 0);
       const receiptRef =
         studentInfo?.payments?.[0]?.receiptNumber ||
@@ -1133,6 +1212,8 @@ export class FinanceAnalyticsService {
         studentId: l.studentId,
         studentName:
           `${l.student?.firstName || ''} ${l.student?.lastName || ''}`.trim() || 'Student',
+        courseId: l.assignment?.classId || '',
+        courseName: l.assignment?.class?.name || '',
         tier: l.tier,
         type: l.type,
         amount: Number(l.amount),

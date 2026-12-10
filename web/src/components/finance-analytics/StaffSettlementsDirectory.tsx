@@ -65,6 +65,7 @@ export interface StudentHistoryItem {
   studentId: string;
   studentName: string;
   studentCode?: string;
+  courseId?: string;
   courseName?: string;
   enrolledSubjects?: string;
   tier: string;
@@ -89,6 +90,8 @@ export interface AccrualLedgerNode {
   at: string;
   studentId: string;
   studentName: string;
+  courseId?: string;
+  courseName?: string;
   tier: string;
   type: 'ACCRUAL' | 'REVERSAL' | 'TRUE_UP';
   amount: number;
@@ -197,6 +200,7 @@ export default function StaffSettlementsDirectory({
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerDetail, setDrawerDetail] = useState<StaffHistoryDetail | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [drawerCourseFilter, setDrawerCourseFilter] = useState<string>('ALL');
 
   const fetchSettlements = useCallback(async () => {
     try {
@@ -247,19 +251,25 @@ export default function StaffSettlementsDirectory({
 
     const staffName = drawerDetail.staff?.name || selectedStaffForDrawer.staffName;
     const cycleDisplay = drawerDetail.cycleLabel || drawerDetail.payPeriod || selectedMonth;
+    const isCourseFiltered = drawerCourseFilter !== 'ALL' && Boolean(activeDrawerCourse);
+    const studentsToExport = filteredDrawerStudents;
 
-    pushRow(['Staff Name', staffName, 'Month', cycleDisplay]);
+    if (isCourseFiltered && activeDrawerCourse) {
+      pushRow(['Staff Name', staffName, 'Standard', activeDrawerCourse.label, 'Month', cycleDisplay]);
+    } else {
+      pushRow(['Staff Name', staffName, 'Month', cycleDisplay]);
+    }
     pushRow([]);
     pushRow(['S.No', 'Student Name', 'Paid', 'Paid Amount', 'Splitting Amount']);
 
-    if (drawerDetail.students.length === 0) {
-      pushRow(['', 'No students recorded for this month', '', 0, 0]);
+    if (studentsToExport.length === 0) {
+      pushRow(['', 'No students recorded for this filter', '', 0, 0]);
     } else {
       let sumPaidAmount = 0;
       let sumSplittingAmount = 0;
       let paidStudentsCount = 0;
 
-      drawerDetail.students.forEach((student, idx) => {
+      studentsToExport.forEach((student, idx) => {
         const studentPaidTotal = (student.payments || []).reduce(
           (sum, p) => sum + Number(p.amountPaid || 0),
           0,
@@ -289,7 +299,7 @@ export default function StaffSettlementsDirectory({
 
       pushRow([
         'Total',
-        `${drawerDetail.students.length} Students`,
+        `${studentsToExport.length} Students`,
         `${paidStudentsCount} Paid`,
         Math.round(sumPaidAmount * 100) / 100,
         Math.round(sumSplittingAmount * 100) / 100,
@@ -304,9 +314,16 @@ export default function StaffSettlementsDirectory({
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '') || 'staff';
+    const safeCourseSuffix =
+      isCourseFiltered && activeDrawerCourse
+        ? `-${activeDrawerCourse.label
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '')}`
+        : '';
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `payout-history-${safeName}-${selectedMonth}.csv`);
+    link.setAttribute('download', `payout-history-${safeName}${safeCourseSuffix}-${selectedMonth}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -330,6 +347,7 @@ export default function StaffSettlementsDirectory({
   // Open drawer and fetch fresh detail
   const handleOpenDrawer = async (row: StaffSettlementRow) => {
     setSelectedStaffForDrawer(row);
+    setDrawerCourseFilter('ALL');
     setDrawerOpen(true);
     setDrawerLoading(true);
     setDrawerError(null);
@@ -346,6 +364,115 @@ export default function StaffSettlementsDirectory({
       setDrawerLoading(false);
     }
   };
+
+  const drawerCourseTabs = (() => {
+    if (!drawerDetail) return [] as Array<{ id: string; label: string; count: number }>;
+    const tabMap = new Map<string, { id: string; label: string; count: number }>();
+
+    for (const c of drawerDetail.staff?.courses || []) {
+      const id = c.courseId || c.courseName;
+      if (id && !tabMap.has(id)) {
+        tabMap.set(id, { id, label: c.courseName, count: 0 });
+      }
+    }
+
+    for (const st of drawerDetail.students || []) {
+      const matchId =
+        (st.courseId && tabMap.has(st.courseId) ? st.courseId : '') ||
+        Array.from(tabMap.values()).find((t) => t.label === st.courseName)?.id ||
+        st.courseId ||
+        st.courseName ||
+        '';
+      if (!matchId) continue;
+      if (!tabMap.has(matchId)) {
+        tabMap.set(matchId, { id: matchId, label: st.courseName || matchId, count: 0 });
+      }
+      tabMap.get(matchId)!.count += 1;
+    }
+
+    return Array.from(tabMap.values());
+  })();
+
+  const activeDrawerCourse = drawerCourseTabs.find((t) => t.id === drawerCourseFilter) || null;
+
+  const matchesDrawerCourse = (item: { courseId?: string; courseName?: string }) => {
+    if (drawerCourseFilter === 'ALL') return true;
+    if (item.courseId && item.courseId === drawerCourseFilter) return true;
+    if (activeDrawerCourse && item.courseName === activeDrawerCourse.label) return true;
+    return false;
+  };
+
+  const filteredDrawerStudents = drawerDetail
+    ? drawerDetail.students.filter(matchesDrawerCourse)
+    : [];
+
+  const filteredDrawerLedger = drawerDetail
+    ? drawerDetail.accrualLedger.filter(matchesDrawerCourse)
+    : [];
+
+  const filteredDrawerRunningTotals = (() => {
+    if (!drawerDetail) return [] as number[];
+    if (drawerCourseFilter === 'ALL') {
+      return drawerDetail.accrualLedger.map(
+        (_, idx) => drawerDetail.runningTotal[idx]?.cumulative ?? 0,
+      );
+    }
+    let acc = 0;
+    return filteredDrawerLedger.map((node) => {
+      if (node.type === 'ACCRUAL') {
+        acc += Number(node.amount || 0);
+      }
+      return acc;
+    });
+  })();
+
+  const drawerComputedSummary = (() => {
+    if (!drawerDetail) {
+      return {
+        totalEntitlement: 0,
+        realizedAmount: 0,
+        pendingAmount: 0,
+        settledAmount: 0,
+        payableBalance: 0,
+        marginPct: 0,
+      };
+    }
+    if (drawerCourseFilter === 'ALL') {
+      return {
+        totalEntitlement: drawerDetail.summary.totalEntitlement,
+        realizedAmount: drawerDetail.summary.realizedAmount,
+        pendingAmount: drawerDetail.summary.pendingAmount,
+        settledAmount: drawerDetail.summary.settledAmount || 0,
+        payableBalance: drawerDetail.summary.payableBalance || 0,
+        marginPct: selectedStaffForDrawer?.marginPct ?? 0,
+      };
+    }
+    const totalEntitlement = filteredDrawerStudents.reduce(
+      (s, st) => s + Number(st.staffAmount || 0),
+      0,
+    );
+    const realizedAmount = filteredDrawerStudents.reduce(
+      (s, st) => s + Number(st.staffRealized || 0),
+      0,
+    );
+    const pendingAmount = Math.max(0, totalEntitlement - realizedAmount);
+    const totalStudentFeePool = filteredDrawerStudents.reduce(
+      (s, st) => s + Number(st.studentFee || 0),
+      0,
+    );
+    const marginPct =
+      totalStudentFeePool > 0
+        ? Number((((totalStudentFeePool - totalEntitlement) / totalStudentFeePool) * 100).toFixed(1))
+        : 0;
+    return {
+      totalEntitlement,
+      realizedAmount,
+      pendingAmount,
+      settledAmount: drawerDetail.summary.settledAmount || 0,
+      payableBalance: drawerDetail.summary.payableBalance || 0,
+      marginPct,
+    };
+  })();
 
   // Unify rows across /finance-analytics/staff-settlements and /salary/staff-settlements
   const salaryById = new Map<string, StaffSettlementDetailSummary>(
@@ -772,6 +899,40 @@ export default function StaffSettlementsDirectory({
                   </div>
                 ) : drawerDetail ? (
                   <>
+                    {/* Standard / Course Filter Bar (check 10th, 11th, 12th separately) */}
+                    {drawerCourseTabs.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap bg-neutral-50 p-2 rounded-xl border border-neutral-200/90">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 px-1.5">
+                          Standard:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDrawerCourseFilter('ALL')}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                            drawerCourseFilter === 'ALL'
+                              ? 'bg-[#FF8500] text-white shadow-2xs'
+                              : 'bg-white text-neutral-700 border border-neutral-200 hover:bg-neutral-100'
+                          }`}
+                        >
+                          All Standards ({drawerDetail.students.length})
+                        </button>
+                        {drawerCourseTabs.map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setDrawerCourseFilter(tab.id)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                              drawerCourseFilter === tab.id
+                                ? 'bg-[#FF8500] text-white shadow-2xs'
+                                : 'bg-white text-neutral-700 border border-neutral-200 hover:bg-neutral-100'
+                            }`}
+                          >
+                            {tab.label} ({tab.count})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     {/* SECTION A: Summary Cards (Entitlement | Realized | Pending | Settled | Payable | Margin %) */}
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                       <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl">
@@ -779,9 +940,11 @@ export default function StaffSettlementsDirectory({
                           Total Entitlement
                         </span>
                         <div className="text-lg font-bold font-mono text-neutral-900 mt-1">
-                          {inr.format(drawerDetail.summary.totalEntitlement)}
+                          {inr.format(drawerComputedSummary.totalEntitlement)}
                         </div>
-                        <span className="text-[10px] text-neutral-400">Fixed amount owed</span>
+                        <span className="text-[10px] text-neutral-400">
+                          {activeDrawerCourse ? activeDrawerCourse.label : 'Fixed amount owed'}
+                        </span>
                       </div>
 
                       <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-xl">
@@ -789,7 +952,7 @@ export default function StaffSettlementsDirectory({
                           Realized Amount
                         </span>
                         <div className="text-lg font-bold font-mono text-emerald-700 mt-1">
-                          {inr.format(drawerDetail.summary.realizedAmount)}
+                          {inr.format(drawerComputedSummary.realizedAmount)}
                         </div>
                         <span className="text-[10px] text-emerald-600">Unlocked by fees</span>
                       </div>
@@ -799,7 +962,7 @@ export default function StaffSettlementsDirectory({
                           Pending Realization
                         </span>
                         <div className="text-lg font-bold font-mono text-amber-700 mt-1">
-                          {inr.format(drawerDetail.summary.pendingAmount)}
+                          {inr.format(drawerComputedSummary.pendingAmount)}
                         </div>
                         <span className="text-[10px] text-amber-600">Awaiting student fees</span>
                       </div>
@@ -809,9 +972,11 @@ export default function StaffSettlementsDirectory({
                           Settled Amount
                         </span>
                         <div className="text-lg font-bold font-mono text-blue-700 mt-1">
-                          {inr.format(drawerDetail.summary.settledAmount || 0)}
+                          {inr.format(drawerComputedSummary.settledAmount)}
                         </div>
-                        <span className="text-[10px] text-blue-600">Paid out to faculty</span>
+                        <span className="text-[10px] text-blue-600">
+                          {activeDrawerCourse ? 'Overall paid to faculty' : 'Paid out to faculty'}
+                        </span>
                       </div>
 
                       <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl">
@@ -819,9 +984,11 @@ export default function StaffSettlementsDirectory({
                           Payable Balance
                         </span>
                         <div className="text-lg font-bold font-mono text-purple-700 mt-1">
-                          {inr.format(drawerDetail.summary.payableBalance || 0)}
+                          {inr.format(drawerComputedSummary.payableBalance)}
                         </div>
-                        <span className="text-[10px] text-purple-600">Realized - Settled</span>
+                        <span className="text-[10px] text-purple-600">
+                          {activeDrawerCourse ? 'Overall Realized - Settled' : 'Realized - Settled'}
+                        </span>
                       </div>
 
                       <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl">
@@ -829,7 +996,7 @@ export default function StaffSettlementsDirectory({
                           Academy Margin
                         </span>
                         <div className="text-lg font-bold font-mono text-neutral-800 mt-1">
-                          {selectedStaffForDrawer?.marginPct ?? 0}%
+                          {drawerComputedSummary.marginPct}%
                         </div>
                         <span className="text-[10px] text-neutral-500">Retained net share</span>
                       </div>
@@ -837,9 +1004,16 @@ export default function StaffSettlementsDirectory({
 
                     {/* SECTION B: Student Breakdown Table */}
                     <div className="space-y-2">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-800 flex items-center gap-1.5">
-                        <Users className="w-3.5 h-3.5 text-[#FF8500]" />
-                        <span>Student Entitlement & Fee Breakdown</span>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-800 flex items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-[#FF8500]" />
+                          <span>Student Entitlement & Fee Breakdown</span>
+                        </span>
+                        {activeDrawerCourse && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-[#CC6B00] border border-orange-200 normal-case">
+                            {activeDrawerCourse.label} ({filteredDrawerStudents.length})
+                          </span>
+                        )}
                       </h4>
 
                       <div className="border border-neutral-200 rounded-xl overflow-hidden bg-white">
@@ -855,16 +1029,26 @@ export default function StaffSettlementsDirectory({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-neutral-100">
-                            {drawerDetail.students.length === 0 ? (
+                            {filteredDrawerStudents.length === 0 ? (
                               <tr>
                                 <td colSpan={6} className="py-6 text-center text-neutral-400 text-xs">
-                                  No enrolled students in this pay period.
+                                  No enrolled students in this standard for this pay period.
                                 </td>
                               </tr>
                             ) : (
-                              drawerDetail.students.map((std) => (
-                                <tr key={std.studentId} className="hover:bg-neutral-50/60">
-                                  <td className="py-2 px-3 font-semibold text-neutral-900">{std.studentName}</td>
+                              filteredDrawerStudents.map((std, idx) => (
+                                <tr
+                                  key={`${std.studentId}-${std.courseId || std.courseName || idx}`}
+                                  className="hover:bg-neutral-50/60"
+                                >
+                                  <td className="py-2 px-3">
+                                    <div className="font-semibold text-neutral-900">{std.studentName}</div>
+                                    {drawerCourseFilter === 'ALL' && std.courseName && (
+                                      <div className="text-[10px] font-medium text-neutral-500">
+                                        {std.courseName}
+                                      </div>
+                                    )}
+                                  </td>
                                   <td className="py-2 px-3">
                                     <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200">
                                       {std.tier}
@@ -880,17 +1064,30 @@ export default function StaffSettlementsDirectory({
                                       }
                                       const isPartialPaid = std.studentFee > 0 && totalPaid < std.studentFee;
                                       return (
-                                        <span
-                                          className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold border ${
-                                            isPartialPaid
-                                              ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                          }`}
-                                        >
-                                          <CheckCircle2 className="w-2.5 h-2.5" />
-                                          {inr.format(totalPaid)}
-                                          {isPartialPaid ? ' (Partial)' : ''}
-                                        </span>
+                                        <div>
+                                          <span
+                                            title={std.payments
+                                              .map((p) => `${p.receiptNumber || p.invoiceId}: ₹${p.amountPaid.toLocaleString('en-IN')}`)
+                                              .join(' | ')}
+                                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold border ${
+                                              isPartialPaid
+                                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            }`}
+                                          >
+                                            <CheckCircle2 className="w-2.5 h-2.5" />
+                                            {inr.format(totalPaid)}
+                                            {isPartialPaid ? ' (Partial)' : ''}
+                                          </span>
+                                          {std.payments.length > 1 && (
+                                            <div className="text-[9.5px] text-amber-700 font-medium mt-0.5">
+                                              {std.payments.length} receipts:{' '}
+                                              {std.payments
+                                                .map((p) => `${p.receiptNumber || p.invoiceId} (${inr.format(p.amountPaid)})`)
+                                                .join(' + ')}
+                                            </div>
+                                          )}
+                                        </div>
                                       );
                                     })()}
                                   </td>
@@ -913,11 +1110,11 @@ export default function StaffSettlementsDirectory({
                       </h4>
 
                       <div className="relative pl-6 space-y-4 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-neutral-200">
-                        {drawerDetail.accrualLedger.length === 0 ? (
+                        {filteredDrawerLedger.length === 0 ? (
                           <p className="text-xs text-neutral-400 italic">No timeline events recorded.</p>
                         ) : (
-                          drawerDetail.accrualLedger.map((node, idx) => {
-                            const runningCumulative = drawerDetail.runningTotal[idx]?.cumulative ?? 0;
+                          filteredDrawerLedger.map((node, idx) => {
+                            const runningCumulative = filteredDrawerRunningTotals[idx] ?? 0;
                             const isAccrual = node.type === 'ACCRUAL';
 
                             return (
@@ -930,8 +1127,8 @@ export default function StaffSettlementsDirectory({
                                 />
 
                                 <div className="p-3 bg-neutral-50/80 hover:bg-neutral-50 border border-neutral-200/80 rounded-xl transition space-y-1">
-                                  <div className="flex items-center justify-between text-xs">
-                                    <div className="flex items-center gap-2">
+                                  <div className="flex items-center justify-between text-xs gap-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                       <span className="text-[10.5px] font-mono text-neutral-400">
                                         {new Date(node.at).toLocaleDateString('en-IN', {
                                           month: 'short',
@@ -942,6 +1139,11 @@ export default function StaffSettlementsDirectory({
                                         })}
                                       </span>
                                       <span className="font-bold text-neutral-900">{node.studentName}</span>
+                                      {drawerCourseFilter === 'ALL' && node.courseName && (
+                                        <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-orange-50 text-[#CC6B00] border border-orange-200">
+                                          {node.courseName}
+                                        </span>
+                                      )}
                                       <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-neutral-200/80 text-neutral-700">
                                         {node.tier}
                                       </span>
