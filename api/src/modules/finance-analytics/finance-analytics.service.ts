@@ -359,6 +359,20 @@ export class FinanceAnalyticsService {
           })
         : [];
 
+      const advanceAllocations: any[] =
+        allStudentIds.length > 0 && (this.prisma as any).studentAdvanceAllocation?.findMany
+          ? await (this.prisma as any).studentAdvanceAllocation.findMany({
+              where: {
+                advance: { studentId: { in: allStudentIds } },
+              },
+              include: {
+                advance: { select: { studentId: true } },
+                invoice: { include: { lines: true } },
+              },
+              orderBy: { allocatedAt: 'asc' },
+            })
+          : [];
+
       const cycleLabelLower = this.formatCycleLabel(targetMonth).toLowerCase();
       const invoiceByStudentClass = new Map<string, { id: string; netAmount: number; isCycleMatch: boolean }>();
       for (const inv of invoices) {
@@ -422,12 +436,39 @@ export class FinanceAnalyticsService {
                 latestInvoiceId: null,
                 latestPaidAt: null,
               };
-              prev.paidAmount += Number(p.amount || 0);
+            prev.paidAmount += Number(p.amount || 0);
               prev.latestPaidAt = p.paidAt ? new Date(p.paidAt) : prev.latestPaidAt;
               monthlyPaymentByStudentClass.set(key, prev);
             }
           }
         }
+      }
+
+      // Include Student Advance wallet allocations applied to targetMonth fee invoices
+      for (const advAlloc of advanceAllocations) {
+        const inv = advAlloc.invoice;
+        const advStudentId = advAlloc.advance?.studentId || inv?.studentId;
+        if (!inv || !inv.classId || !advStudentId) continue;
+
+        const invMonth = this.getInvoiceExplicitCycleMonth(inv);
+        const allocAt = advAlloc.allocatedAt ? new Date(advAlloc.allocatedAt) : null;
+        const allocMonth =
+          allocAt && !Number.isNaN(allocAt.getTime())
+            ? `${allocAt.getFullYear()}-${String(allocAt.getMonth() + 1).padStart(2, '0')}`
+            : null;
+        const matchesCycle = invMonth ? invMonth === targetMonth : allocMonth === targetMonth;
+        if (!matchesCycle) continue;
+
+        const key = `${advStudentId}::${inv.classId}`;
+        const prev = monthlyPaymentByStudentClass.get(key) || {
+          paidAmount: 0,
+          latestInvoiceId: null,
+          latestPaidAt: null,
+        };
+        prev.paidAmount += Number(advAlloc.allocatedAmount || 0);
+        prev.latestInvoiceId = inv.id || prev.latestInvoiceId;
+        prev.latestPaidAt = allocAt || prev.latestPaidAt;
+        monthlyPaymentByStudentClass.set(key, prev);
       }
 
       // Sync accruals for each active assignment & eligible student

@@ -73,6 +73,7 @@ export interface StudentAccountSummary {
   consolidatedPaid: number;
   consolidatedBalance: number;
   consolidatedDiscounts: number;
+  availableAdvanceBalance?: number;
   overallStatus: 'PAID' | 'PARTIAL' | 'UNPAID' | 'SKIPPED';
   skippedInfo?: StudentFeeSkipInfo | null;
   previousSkippedInfo?: PreviousSkippedInfo | null;
@@ -103,6 +104,7 @@ export interface CourseFeeDetail {
   allocations: {
     allocationId: string;
     paymentId: string;
+    isAdvanceAllocation?: boolean;
     receiptNumber: string;
     paymentDate: string;
     paymentMethod: string;
@@ -113,9 +115,13 @@ export interface CourseFeeDetail {
 
 export interface StudentPaymentHistoryItem {
   id: string;
+  advanceId?: string;
+  isAdvanceAllocation?: boolean;
   receiptNumber: string;
   amount: number;
   paymentMethod: string;
+  originalAdvanceMethod?: string | null;
+  advanceCollectedDate?: string | null;
   reference?: string | null;
   notes?: string | null;
   cycle?: string | null;
@@ -166,6 +172,12 @@ export interface StudentDetailedAccount {
   }[];
   courseFees: CourseFeeDetail[];
   payments?: StudentPaymentHistoryItem[];
+  advanceSummary?: {
+    totalCollected: number;
+    totalUtilized: number;
+    availableBalance: number;
+    advancesCount?: number;
+  };
   consolidatedAccount: {
     totalCoursesEnrolled: number;
     consolidatedTotalBilled: number;

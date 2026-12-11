@@ -70,8 +70,13 @@ export class RecordPaymentDto {
   studentId!: string;
 
   @IsNumber()
-  @Min(1, { message: 'Amount must be greater than zero' })
+  @Min(0, { message: 'Amount cannot be negative' })
   amount!: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0, { message: 'Advance amount cannot be negative' })
+  advanceAmount?: number;
 
   @IsEnum(PaymentMethod, { message: 'Invalid payment method' })
   paymentMethod!: PaymentMethod;

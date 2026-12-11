@@ -1469,6 +1469,16 @@ export class FeesService {
   }
 
   async recordPayment(dto: RecordPaymentDto, actorId: string) {
+    const amountDecimal = new Decimal(dto.amount || 0);
+    const advanceDecimal = new Decimal(dto.advanceAmount || 0);
+    const totalSettlementAmount = amountDecimal.add(advanceDecimal);
+
+    if (amountDecimal.lt(0) || advanceDecimal.lt(0) || totalSettlementAmount.lte(0)) {
+      throw new BadRequestException(
+        'Total collection amount (payment + advance applied) must be greater than zero',
+      );
+    }
+
     const student = await this.prisma.student.findUnique({
       where: { id: dto.studentId },
     });
@@ -1509,7 +1519,43 @@ export class FeesService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      const receiptNumber = await this.generateNextReceiptNumber(tx);
+      // Lock student wallet row & verify advance balance when reusing advance wallet
+      let advancePools: Array<{ id: string; receiptNumber: string; available: Decimal }> = [];
+      let totalAvailableAdvance = new Decimal(0);
+
+      if (advanceDecimal.gt(0)) {
+        if (typeof (tx as any).$queryRawUnsafe === 'function') {
+          await (tx as any).$queryRawUnsafe('SELECT id FROM students WHERE id = $1 FOR UPDATE', dto.studentId);
+        }
+        const studentAdvances: any[] = (tx as any).studentAdvance?.findMany
+          ? await (tx as any).studentAdvance.findMany({
+              where: { studentId: dto.studentId },
+              include: { allocations: true },
+              orderBy: { paymentDate: 'asc' },
+            })
+          : [];
+        advancePools = studentAdvances.map((adv: any) => {
+          const advTotal = new Decimal(adv.amount || 0);
+          const advUsed = (adv.allocations || []).reduce(
+            (sum: Decimal, al: any) => sum.add(new Decimal(al.allocatedAmount || 0)),
+            new Decimal(0),
+          );
+          return {
+            id: adv.id,
+            receiptNumber: adv.receiptNumber,
+            available: Decimal.max(0, advTotal.sub(advUsed)),
+          };
+        });
+        totalAvailableAdvance = advancePools.reduce(
+          (sum: Decimal, p) => sum.add(p.available),
+          new Decimal(0),
+        );
+        if (advanceDecimal.gt(totalAvailableAdvance)) {
+          throw new BadRequestException(
+            `Requested advance amount (₹${advanceDecimal.toFixed(2)}) exceeds student's available advance balance (₹${totalAvailableAdvance.toFixed(2)})`,
+          );
+        }
+      }
 
       // Check instant fee discount if provided
       const discountToApply = dto.discountAmount ? new Decimal(dto.discountAmount) : new Decimal(0);
@@ -1660,9 +1706,9 @@ export class FeesService {
           new Decimal(0),
         );
 
-        if (!totalAllocated.equals(new Decimal(dto.amount))) {
+        if (!totalAllocated.equals(totalSettlementAmount)) {
           throw new BadRequestException(
-            `Sum of course fee allocations (${totalAllocated.toString()}) must exactly equal the payment amount (${dto.amount})`,
+            `Sum of course fee allocations (${totalAllocated.toString()}) must exactly equal total settled amount (${totalSettlementAmount.toString()})`,
           );
         }
 
@@ -1709,28 +1755,81 @@ export class FeesService {
       }
 
       let paymentNotes = dto.notes;
+      if (advanceDecimal.gt(0)) {
+        const advTag = `[Advance Applied: ₹${advanceDecimal.toString()}]`;
+        paymentNotes = paymentNotes ? `${advTag} ${paymentNotes}` : advTag;
+      }
       if (discountToApply.gt(0)) {
         const discountTag = `[Discount Applied: ₹${discountToApply.toString()} (Reason: ${dto.discountReason!.trim()})]`;
         paymentNotes = paymentNotes ? `${discountTag} ${paymentNotes}` : discountTag;
       }
 
-      // 3. Create Payment record
-      const payment = await tx.payment.create({
-        data: {
-          receiptNumber,
-          idempotencyKey: dto.idempotencyKey || null,
-          studentId: dto.studentId,
-          amount: new Decimal(dto.amount),
-          paymentMethod: dto.paymentMethod,
-          status: PaymentStatus.COMPLETED,
-          reference: dto.reference,
-          notes: paymentNotes,
-          recordedById: actorId,
-        },
-      });
+      // 3. Create Payment record only when fresh Cash/UPI/Bank/Cheque amount > 0
+      let receiptNumber: string | null = null;
+      let payment: any = null;
+      if (amountDecimal.gt(0)) {
+        receiptNumber = await this.generateNextReceiptNumber(tx);
+        payment = await tx.payment.create({
+          data: {
+            receiptNumber,
+            idempotencyKey: dto.idempotencyKey || null,
+            studentId: dto.studentId,
+            amount: amountDecimal,
+            paymentMethod: dto.paymentMethod,
+            status: PaymentStatus.COMPLETED,
+            reference: dto.reference,
+            notes: paymentNotes,
+            recordedById: actorId,
+          },
+        });
+      }
 
       const allocatedRecords: any[] = [];
-      let remainingToAllocate = new Decimal(dto.amount);
+      const allocatedAdvanceRecords: Array<{
+        advanceId: string;
+        invoiceId: string;
+        allocatedAmount: Decimal;
+      }> = [];
+      let remainingCashToAllocate = new Decimal(amountDecimal);
+      let remainingAdvanceToAllocate = new Decimal(advanceDecimal);
+      let remainingTotalToAllocate = new Decimal(totalSettlementAmount);
+      let totalAdvanceApplied = new Decimal(0);
+
+      const consumeAdvanceForInvoice = async (invId: string, capAmount: Decimal): Promise<Decimal> => {
+        let target = Decimal.min(remainingAdvanceToAllocate, capAmount);
+        let applied = new Decimal(0);
+        if (target.lte(0)) return applied;
+
+        for (const pool of advancePools) {
+          if (target.lte(0)) break;
+          if (pool.available.lte(0)) continue;
+          const chunk = Decimal.min(target, pool.available);
+          if (chunk.gt(0) && (tx as any).studentAdvanceAllocation?.create) {
+            await (tx as any).studentAdvanceAllocation.create({
+              data: {
+                advanceId: pool.id,
+                invoiceId: invId,
+                allocatedAmount: chunk,
+                allocatedById: actorId,
+                notes: dto.notes
+                  ? `Fee collection advance reuse • ${dto.notes}`
+                  : 'Fee collection advance reuse',
+              },
+            });
+            pool.available = pool.available.sub(chunk);
+            applied = applied.add(chunk);
+            target = target.sub(chunk);
+            remainingAdvanceToAllocate = remainingAdvanceToAllocate.sub(chunk);
+            totalAdvanceApplied = totalAdvanceApplied.add(chunk);
+            allocatedAdvanceRecords.push({
+              advanceId: pool.id,
+              invoiceId: invId,
+              allocatedAmount: chunk,
+            });
+          }
+        }
+        return applied;
+      };
 
       // Branch A: Explicit multi-course allocations
       if (dto.allocations && dto.allocations.length > 0) {
@@ -1763,34 +1862,48 @@ export class FeesService {
         }
 
         for (const allocItem of dto.allocations) {
-          const allocAmount = new Decimal(allocItem.amount);
           const inv = await tx.feeInvoice.findUniqueOrThrow({
             where: { id: allocItem.invoiceId },
           });
+          const allocCap = Decimal.min(new Decimal(allocItem.amount), inv.balanceAmount);
+          if (allocCap.lte(0)) continue;
 
-          const allocation = await tx.paymentAllocation.create({
-            data: {
-              paymentId: payment.id,
-              invoiceId: inv.id,
-              allocatedAmount: allocAmount,
-            },
-          });
-          allocatedRecords.push(allocation);
+          const advApplied = await consumeAdvanceForInvoice(inv.id, allocCap);
+          const cashCap = Decimal.max(0, allocCap.sub(advApplied));
+          const cashApplied =
+            payment && remainingCashToAllocate.gt(0)
+              ? Decimal.min(remainingCashToAllocate, cashCap)
+              : new Decimal(0);
 
-          const newPaid = inv.paidAmount.add(allocAmount);
-          const newBalance = inv.balanceAmount.sub(allocAmount);
-          const newStatus = newBalance.lte(0) ? InvoiceStatus.PAID : InvoiceStatus.PARTIAL;
+          if (cashApplied.gt(0)) {
+            const allocation = await tx.paymentAllocation.create({
+              data: {
+                paymentId: payment.id,
+                invoiceId: inv.id,
+                allocatedAmount: cashApplied,
+              },
+            });
+            allocatedRecords.push(allocation);
+            remainingCashToAllocate = remainingCashToAllocate.sub(cashApplied);
+          }
 
-          await tx.feeInvoice.update({
-            where: { id: inv.id },
-            data: {
-              paidAmount: newPaid,
-              balanceAmount: newBalance,
-              status: newStatus,
-            },
-          });
+          const totalAppliedToInv = advApplied.add(cashApplied);
+          if (totalAppliedToInv.gt(0)) {
+            const newPaid = inv.paidAmount.add(totalAppliedToInv);
+            const newBalance = Decimal.max(0, inv.balanceAmount.sub(totalAppliedToInv));
+            const newStatus = newBalance.lte(0) ? InvoiceStatus.PAID : InvoiceStatus.PARTIAL;
 
-          remainingToAllocate = remainingToAllocate.sub(allocAmount);
+            await tx.feeInvoice.update({
+              where: { id: inv.id },
+              data: {
+                paidAmount: newPaid,
+                balanceAmount: newBalance,
+                status: newStatus,
+              },
+            });
+
+            remainingTotalToAllocate = remainingTotalToAllocate.sub(totalAppliedToInv);
+          }
         }
       }
       // Branch B: Single targeted invoice or FIFO fallback
@@ -1937,7 +2050,7 @@ export class FeesService {
         let alreadyPaidForCycleCount = 0;
         if (queue.length === 0 || (dto.invoiceId && dto.invoiceId.startsWith('rule-'))) {
           for (const [classId, enrollments] of enrolledClassesMap.entries()) {
-            if (remainingToAllocate.lte(0)) break;
+            if (remainingTotalToAllocate.lte(0)) break;
 
             // Don't recreate invoice if one already exists for this class in the selected billing cycle
             let hasExisting = queue.some((inv) => inv.classId === classId);
@@ -2093,23 +2206,34 @@ export class FeesService {
         }
 
         for (const inv of queue) {
-          if (remainingToAllocate.lte(0)) break;
+          if (remainingTotalToAllocate.lte(0)) break;
 
-          const currentBalance = inv.balanceAmount;
-          const allocationAmount = Decimal.min(remainingToAllocate, currentBalance);
+          const invCap = Decimal.min(remainingTotalToAllocate, inv.balanceAmount);
+          if (invCap.lte(0)) continue;
 
-          if (allocationAmount.gt(0)) {
+          const advApplied = await consumeAdvanceForInvoice(inv.id, invCap);
+          const cashCap = Decimal.max(0, invCap.sub(advApplied));
+          const cashApplied =
+            payment && remainingCashToAllocate.gt(0)
+              ? Decimal.min(remainingCashToAllocate, cashCap)
+              : new Decimal(0);
+
+          if (cashApplied.gt(0)) {
             const allocation = await tx.paymentAllocation.create({
               data: {
                 paymentId: payment.id,
                 invoiceId: inv.id,
-                allocatedAmount: allocationAmount,
+                allocatedAmount: cashApplied,
               },
             });
             allocatedRecords.push(allocation);
+            remainingCashToAllocate = remainingCashToAllocate.sub(cashApplied);
+          }
 
-            const newPaid = inv.paidAmount.add(allocationAmount);
-            const newBalance = inv.balanceAmount.sub(allocationAmount);
+          const totalAppliedToInv = advApplied.add(cashApplied);
+          if (totalAppliedToInv.gt(0)) {
+            const newPaid = inv.paidAmount.add(totalAppliedToInv);
+            const newBalance = Decimal.max(0, inv.balanceAmount.sub(totalAppliedToInv));
             const newStatus = newBalance.lte(0) ? InvoiceStatus.PAID : InvoiceStatus.PARTIAL;
 
             await tx.feeInvoice.update({
@@ -2121,7 +2245,7 @@ export class FeesService {
               },
             });
 
-            remainingToAllocate = remainingToAllocate.sub(allocationAmount);
+            remainingTotalToAllocate = remainingTotalToAllocate.sub(totalAppliedToInv);
           }
         }
 
@@ -2136,58 +2260,118 @@ export class FeesService {
         }
       }
 
-      // 4. Record audit log
-      await tx.auditLog.create({
-        data: {
-          actorId,
-          action: 'PAYMENT_RECORDED',
-          entityType: 'Payment',
-          entityId: payment.id,
-          details: {
-            receiptNumber,
-            amount: dto.amount,
-            studentCode: student.studentCode,
-            allocationsCount: allocatedRecords.length,
-            unallocatedAmount: remainingToAllocate.toString(),
-            explicitAllocations: !!dto.allocations?.length,
+      // 4. Record audit logs
+      if (payment) {
+        await tx.auditLog.create({
+          data: {
+            actorId,
+            action: 'PAYMENT_RECORDED',
+            entityType: 'Payment',
+            entityId: payment.id,
+            details: {
+              receiptNumber,
+              amount: dto.amount,
+              advanceApplied: totalAdvanceApplied.toNumber(),
+              totalSettled: totalSettlementAmount.toNumber(),
+              studentCode: student.studentCode,
+              allocationsCount: allocatedRecords.length,
+              unallocatedAmount: remainingCashToAllocate.toString(),
+              explicitAllocations: !!dto.allocations?.length,
+            },
           },
-        },
-      });
+        });
+      }
+
+      if (totalAdvanceApplied.gt(0)) {
+        await tx.auditLog.create({
+          data: {
+            actorId,
+            action: 'ADVANCE_FEE_APPLIED',
+            entityType: 'StudentAdvance',
+            entityId: allocatedAdvanceRecords[0]?.advanceId || dto.studentId,
+            details: {
+              studentId: dto.studentId,
+              studentCode: student.studentCode,
+              advanceApplied: totalAdvanceApplied.toNumber(),
+              cashCollected: amountDecimal.toNumber(),
+              totalSettled: totalSettlementAmount.toNumber(),
+              allocations: allocatedAdvanceRecords.map((a) => ({
+                advanceId: a.advanceId,
+                invoiceId: a.invoiceId,
+                amount: a.allocatedAmount.toNumber(),
+              })),
+            },
+          },
+        });
+      }
 
       // 5. Calculate faculty revenue pool & auditable salary ledger (strictly scoped to selected payPeriod)
-      await this.salaryService.calculatePaymentSalaryRevenue(payment.id, tx);
-      const fallbackPaidAtPeriod = `${payment.paidAt.getFullYear()}-${String(payment.paidAt.getMonth() + 1).padStart(2, '0')}`;
+      if (payment) {
+        await this.salaryService.calculatePaymentSalaryRevenue(payment.id, tx);
+      }
+
+      const resolveInvoicePayPeriod = async (invId: string, fallback: string) => {
+        if (requestedCycleKeys?.payPeriod) return requestedCycleKeys.payPeriod;
+        if (!invId) return fallback;
+        const allocInv = await tx.feeInvoice.findUnique({
+          where: { id: invId },
+          select: { billingPeriod: true, configurationSnapshot: true },
+        });
+        const invCycleRaw =
+          (allocInv?.configurationSnapshot && typeof allocInv.configurationSnapshot === 'object'
+            ? (allocInv.configurationSnapshot as any).billingCycle
+            : null) || allocInv?.billingPeriod;
+        const invKeys = invCycleRaw ? resolveCyclePeriodKeys(invCycleRaw) : null;
+        return invKeys?.payPeriod || fallback;
+      };
+
+      const baseDate = payment?.paidAt ? new Date(payment.paidAt) : new Date();
+      const fallbackPaidAtPeriod = `${baseDate.getFullYear()}-${String(baseDate.getMonth() + 1).padStart(2, '0')}`;
+
       for (const alloc of allocatedRecords) {
-        let allocPayPeriod = requestedCycleKeys?.payPeriod || '';
-        if (!allocPayPeriod && alloc.invoiceId) {
-          const allocInv = await tx.feeInvoice.findUnique({
-            where: { id: alloc.invoiceId },
-            select: { billingPeriod: true, configurationSnapshot: true },
-          });
-          const invCycleRaw =
-            (allocInv?.configurationSnapshot && typeof allocInv.configurationSnapshot === 'object'
-              ? (allocInv.configurationSnapshot as any).billingCycle
-              : null) || allocInv?.billingPeriod;
-          const invKeys = invCycleRaw ? resolveCyclePeriodKeys(invCycleRaw) : null;
-          allocPayPeriod = invKeys?.payPeriod || '';
-        }
+        const allocPayPeriod = await resolveInvoicePayPeriod(alloc.invoiceId, fallbackPaidAtPeriod);
         await this.salaryService.accrueForPayment(
           {
             paymentId: payment.id,
             studentId: student.id,
             allocatedAmount: alloc.allocatedAmount,
             invoiceId: alloc.invoiceId,
-            payPeriod: allocPayPeriod || fallbackPaidAtPeriod,
+            payPeriod: allocPayPeriod,
           },
           tx,
         );
       }
 
+      for (const advAlloc of allocatedAdvanceRecords) {
+        const allocPayPeriod = await resolveInvoicePayPeriod(advAlloc.invoiceId, fallbackPaidAtPeriod);
+        await this.salaryService.accrueForPayment(
+          {
+            paymentId: advAlloc.advanceId,
+            studentId: student.id,
+            allocatedAmount: advAlloc.allocatedAmount,
+            invoiceId: advAlloc.invoiceId,
+            payPeriod: allocPayPeriod,
+          },
+          tx,
+        );
+      }
+
+      const remainingAdvanceBalance = advanceDecimal.gt(0)
+        ? Decimal.max(0, totalAvailableAdvance.sub(totalAdvanceApplied)).toNumber()
+        : undefined;
+
       return {
         payment,
-        receiptNumber,
-        allocatedAmount: new Decimal(dto.amount).sub(remainingToAllocate).toString(),
-        unallocatedAmount: remainingToAllocate.toString(),
+        receiptNumber:
+          receiptNumber ||
+          (allocatedAdvanceRecords.length > 0
+            ? `ADV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`
+            : null),
+        allocatedAmount: totalSettlementAmount.sub(remainingTotalToAllocate).toString(),
+        unallocatedAmount: remainingTotalToAllocate.toString(),
+        amountCollected: amountDecimal.toNumber(),
+        advanceUsed: totalAdvanceApplied.toNumber(),
+        remainingAdvanceBalance,
       };
     });
   }
@@ -2508,6 +2692,38 @@ export class FeesService {
       }
     }
 
+    const studentAdvanceAllocations: any[] = (this.prisma as any).studentAdvanceAllocation?.findMany
+      ? await (this.prisma as any).studentAdvanceAllocation.findMany({
+          where: {
+            advance: { studentId },
+          },
+          include: {
+            advance: {
+              select: {
+                id: true,
+                receiptNumber: true,
+                amount: true,
+                paymentMethod: true,
+                paymentDate: true,
+                reference: true,
+                notes: true,
+              },
+            },
+            allocatedBy: {
+              select: { firstName: true, lastName: true, email: true },
+            },
+            invoice: {
+              include: {
+                class: true,
+                subject: true,
+                batch: true,
+              },
+            },
+          },
+          orderBy: { allocatedAt: 'desc' },
+        })
+      : [];
+
     const courseAccounts = await Promise.all(
       effectiveStudentInvoices.map(async (inv) => {
         let effectiveTotal = inv.totalAmount;
@@ -2619,17 +2835,36 @@ export class FeesService {
             reason: a.reason,
             createdAt: a.createdAt,
           })),
-          allocations: inv.allocations.map((a) => ({
-            allocationId: a.id,
-            paymentId: a.payment.id,
-            receiptNumber: a.payment.receiptNumber,
-            paymentDate: a.payment.paidAt,
-            paymentMethod: a.payment.paymentMethod,
-            allocatedAmount: a.allocatedAmount.toNumber(),
-            recordedBy: a.payment.recordedBy
-              ? `${a.payment.recordedBy.firstName} ${a.payment.recordedBy.lastName}`
-              : 'System',
-          })),
+          allocations: [
+            ...inv.allocations.map((a) => ({
+              allocationId: a.id,
+              paymentId: a.payment.id,
+              isAdvanceAllocation: false,
+              receiptNumber: a.payment.receiptNumber,
+              paymentDate: a.payment.paidAt,
+              paymentMethod: a.payment.paymentMethod,
+              allocatedAmount: a.allocatedAmount.toNumber(),
+              recordedBy: a.payment.recordedBy
+                ? `${a.payment.recordedBy.firstName} ${a.payment.recordedBy.lastName}`
+                : 'System',
+            })),
+            ...studentAdvanceAllocations
+              .filter((advAl) => advAl.invoiceId === inv.id)
+              .map((advAl) => ({
+                allocationId: advAl.id,
+                paymentId: advAl.advanceId,
+                isAdvanceAllocation: true,
+                receiptNumber: advAl.advance?.receiptNumber || 'ADVANCE',
+                paymentDate: advAl.allocatedAt,
+                paymentMethod: advAl.advance?.paymentMethod
+                  ? `ADVANCE (${advAl.advance.paymentMethod})`
+                  : 'ADVANCE_WALLET',
+                allocatedAmount: Number(advAl.allocatedAmount || 0),
+                recordedBy: advAl.allocatedBy
+                  ? `${advAl.allocatedBy.firstName} ${advAl.allocatedBy.lastName}`.trim()
+                  : 'Staff / Admin',
+              })),
+          ],
         };
       }),
     );
@@ -2829,6 +3064,95 @@ export class FeesService {
       };
     });
 
+    const formattedAdvancePayments = studentAdvanceAllocations.map((advAl) => {
+      let advCycle: string | null = null;
+      if (typeof advAl.notes === 'string') {
+        const cycleMatch = advAl.notes.match(/\[Cycle:\s*([^\]]+)\]/i);
+        if (cycleMatch) {
+          advCycle = cycleMatch[1].trim();
+        }
+      }
+      if (!advCycle && advAl.invoice) {
+        const snapCycle =
+          advAl.invoice.configurationSnapshot &&
+          typeof advAl.invoice.configurationSnapshot === 'object'
+            ? (advAl.invoice.configurationSnapshot as any).billingCycle
+            : null;
+        advCycle = snapCycle || advAl.invoice.billingPeriod || null;
+      }
+
+      return {
+        id: `adv-alloc-${advAl.id}`,
+        advanceId: advAl.advanceId,
+        isAdvanceAllocation: true,
+        receiptNumber: advAl.advance?.receiptNumber || 'ADVANCE',
+        amount: Number(advAl.allocatedAmount || 0),
+        paymentMethod: 'ADVANCE_WALLET',
+        originalAdvanceMethod: advAl.advance?.paymentMethod || null,
+        advanceCollectedDate: advAl.advance?.paymentDate
+          ? new Date(advAl.advance.paymentDate).toISOString()
+          : null,
+        reference: advAl.advance?.reference || null,
+        notes: advAl.notes || null,
+        cycle: advCycle,
+        proofName: null,
+        proofSize: null,
+        proofObjectKey: null,
+        proofMimeType: null,
+        hasRealProof: false,
+        proofUploadedAt: null,
+        paidAt: advAl.allocatedAt
+          ? new Date(advAl.allocatedAt).toISOString()
+          : new Date().toISOString(),
+        status: 'COMPLETED',
+        recordedBy: advAl.allocatedBy
+          ? `${advAl.allocatedBy.firstName} ${advAl.allocatedBy.lastName}`.trim()
+          : 'Staff / Admin',
+        allocations: advAl.invoice
+          ? [
+              {
+                allocationId: advAl.id,
+                invoiceId: advAl.invoiceId,
+                invoiceNumber: advAl.invoice.invoiceNumber,
+                allocatedAmount: Number(advAl.allocatedAmount || 0),
+                courseName: advAl.invoice.class?.name,
+                subjectName: advAl.invoice.subject?.name,
+                batchName: advAl.invoice.batch?.name,
+                isReversed: false,
+              },
+            ]
+          : [],
+      };
+    });
+
+    const combinedPayments = [...formattedPayments, ...formattedAdvancePayments].sort(
+      (a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime(),
+    );
+
+    const advanceRows: any[] = (this.prisma as any).studentAdvance?.findMany
+      ? await (this.prisma as any).studentAdvance.findMany({
+          where: { studentId },
+          include: { allocations: true },
+          orderBy: { paymentDate: 'asc' },
+        })
+      : [];
+    const totalAdvanceCollected = advanceRows.reduce(
+      (sum, row) => sum + Number(row.amount || 0),
+      0,
+    );
+    const totalAdvanceUtilized = advanceRows.reduce(
+      (sum, row) =>
+        sum +
+        (Array.isArray(row.allocations)
+          ? row.allocations.reduce((s: number, a: any) => s + Number(a.allocatedAmount || 0), 0)
+          : 0),
+      0,
+    );
+    const availableAdvanceBalance = Math.max(
+      0,
+      Math.round((totalAdvanceCollected - totalAdvanceUtilized) * 100) / 100,
+    );
+
     return {
       student: {
         id: student.id,
@@ -2841,9 +3165,15 @@ export class FeesService {
         parentName: (student as any).guardians?.[0]?.guardian?.fullName || null,
         parentPhone: (student as any).guardians?.[0]?.guardian?.phone || null,
       },
+      advanceSummary: {
+        totalCollected: totalAdvanceCollected,
+        totalUtilized: totalAdvanceUtilized,
+        availableBalance: availableAdvanceBalance,
+        advancesCount: advanceRows.length,
+      },
       enrolledCourses: activeEnrollments,
       courseFees: courseAccounts,
-      payments: formattedPayments,
+      payments: combinedPayments,
       consolidatedAccount: {
         totalCoursesEnrolled: activeEnrollments.length,
         consolidatedTotalBilled: consolidatedBilled.toNumber(),
@@ -3005,6 +3335,27 @@ export class FeesService {
       } else if (cycleKeys.prevPayPeriod && sk.payPeriod === cycleKeys.prevPayPeriod) {
         prevSkipMap.set(sk.studentId, sk);
       }
+    }
+
+    const studentIdsForAdvance = students.map((st) => st.id);
+    const allAdvanceRows: any[] =
+      studentIdsForAdvance.length > 0 && (this.prisma as any).studentAdvance?.findMany
+        ? await (this.prisma as any).studentAdvance.findMany({
+            where: { studentId: { in: studentIdsForAdvance } },
+            include: { allocations: true },
+          })
+        : [];
+    const advanceBalanceByStudent = new Map<string, number>();
+    for (const adv of allAdvanceRows) {
+      const total = Number(adv.amount || 0);
+      const used = Array.isArray(adv.allocations)
+        ? adv.allocations.reduce((sum: number, al: any) => sum + Number(al.allocatedAmount || 0), 0)
+        : 0;
+      const avail = Math.max(0, total - used);
+      advanceBalanceByStudent.set(
+        adv.studentId,
+        Math.round(((advanceBalanceByStudent.get(adv.studentId) || 0) + avail) * 100) / 100,
+      );
     }
 
     const items = students.map((s) => {
@@ -3260,6 +3611,7 @@ export class FeesService {
         consolidatedPaid: paid.toNumber(),
         consolidatedBalance: balance.toNumber(),
         consolidatedDiscounts: discounts.toNumber(),
+        availableAdvanceBalance: advanceBalanceByStudent.get(s.id) || 0,
         overallStatus,
         skippedInfo: currentSkip
           ? {

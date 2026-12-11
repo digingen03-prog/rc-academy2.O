@@ -62,6 +62,7 @@ import {
   ChevronUp,
   ChevronRight,
   SkipForward,
+  Wallet,
 } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { Badge } from '@/components/ui/badge';
@@ -260,6 +261,11 @@ export default function FeesPage() {
   const [paymentDiscount, setPaymentDiscount] = useState<number | ''>('');
   const [paymentDiscountReason, setPaymentDiscountReason] = useState<string>('');
   const [discountError, setDiscountError] = useState<string | null>(null);
+
+  // Payment Advance Wallet Reuse States
+  const [modalAvailableAdvance, setModalAvailableAdvance] = useState<number>(0);
+  const [useAdvanceWallet, setUseAdvanceWallet] = useState<boolean>(false);
+  const [advanceAppliedInput, setAdvanceAppliedInput] = useState<number>(0);
 
   // Super Admin Payment Edit & Delete States
   const [editingPaymentTarget, setEditingPaymentTarget] = useState<{
@@ -1098,74 +1104,143 @@ export default function FeesPage() {
   // ----------------------------------------------------
   // Simple PDF Invoice Download Handlers
   // ----------------------------------------------------
+  const downloadConsolidatedStudentReceipt = (
+    detail: StudentDetailedAccount,
+    accountFallback?: StudentAccountSummary,
+  ) => {
+    const courseFees = detail?.courseFees || [];
+    const allPayments = detail?.payments || [];
+    const courseInvoiceIds = new Set(courseFees.map((cf) => cf.invoiceId).filter(Boolean));
+    const activeCycleLower = String(filterBillingCycle || '').trim().toLowerCase();
+
+    const cyclePayments = allPayments.filter((p) => {
+      const matchesInv =
+        Array.isArray(p.allocations) &&
+        p.allocations.some((a) => !a.isReversed && courseInvoiceIds.has(a.invoiceId));
+      if (matchesInv) return true;
+      if (activeCycleLower && activeCycleLower !== 'all' && p.cycle) {
+        return p.cycle.trim().toLowerCase() === activeCycleLower;
+      }
+      return courseFees.length === 0;
+    });
+
+    const latestPayment = cyclePayments.length > 0 ? cyclePayments[0] : null;
+    const hasAdvance = cyclePayments.some(
+      (p) => p.isAdvanceAllocation || p.paymentMethod === 'ADVANCE_WALLET',
+    );
+    const cashUpiMethods = Array.from(
+      new Set(
+        cyclePayments
+          .filter((p) => !p.isAdvanceAllocation && p.paymentMethod !== 'ADVANCE_WALLET')
+          .map((p) => p.paymentMethod)
+          .filter(Boolean),
+      ),
+    );
+    const advanceDescriptions = Array.from(
+      new Set(
+        cyclePayments
+          .filter((p) => p.isAdvanceAllocation || p.paymentMethod === 'ADVANCE_WALLET')
+          .map((p) =>
+            p.originalAdvanceMethod
+              ? `Advance Wallet (${p.receiptNumber} via ${p.originalAdvanceMethod})`
+              : `Advance Wallet (${p.receiptNumber})`,
+          )
+          .filter(Boolean),
+      ),
+    );
+
+    let derivedMethod = latestPayment?.paymentMethod || 'N/A';
+    if (hasAdvance && cashUpiMethods.length > 0) {
+      derivedMethod = `${advanceDescriptions[0] || 'Advance Wallet'} + ${cashUpiMethods.join(' / ')}`;
+    } else if (hasAdvance) {
+      derivedMethod = advanceDescriptions.join(', ') || 'Advance Wallet';
+    } else if (cashUpiMethods.length > 0) {
+      derivedMethod = cashUpiMethods.join(' + ');
+    }
+
+    const derivedRef = cyclePayments
+      .map((p) =>
+        p.isAdvanceAllocation
+          ? p.reference
+            ? `${p.receiptNumber} • ${p.reference}`
+            : p.receiptNumber
+          : p.reference || p.receiptNumber,
+      )
+      .filter(Boolean)
+      .join(', ');
+
+    const studentData = detail?.student;
+    const consolidated = detail?.consolidatedAccount;
+    const items =
+      courseFees.length > 0
+        ? courseFees.map((cf) => ({
+            description: `${cf.courseName}${cf.subjectName ? ` (${cf.subjectName})` : ''}`,
+            courseName: cf.billingPeriod ? `Billing Period: ${cf.billingPeriod}` : undefined,
+            amount: cf.totalAmount,
+            discount: cf.discountAmount,
+            paid: cf.paidAmount,
+            balance: cf.balanceAmount,
+            billingPeriod: cf.billingPeriod || null,
+          }))
+        : (accountFallback?.enrolledCourses || detail.enrolledCourses || []).map((c: any) => ({
+            description: `${c.courseName}${c.subjectName ? ` (${c.subjectName})` : ''}`,
+            amount: consolidated?.consolidatedTotalBilled ?? accountFallback?.consolidatedBilled ?? 0,
+            discount: consolidated?.consolidatedDiscounts ?? accountFallback?.consolidatedDiscounts ?? 0,
+            paid: consolidated?.consolidatedPaid ?? accountFallback?.consolidatedPaid ?? 0,
+            balance: consolidated?.consolidatedBalance ?? accountFallback?.consolidatedBalance ?? 0,
+          }));
+
+    const overallStatus = consolidated?.overallStatus || accountFallback?.overallStatus || 'UNPAID';
+
+    downloadOrPrintSimpleInvoice({
+      invoiceNumber:
+        courseFees.length === 1 && courseFees[0].invoiceNumber
+          ? courseFees[0].invoiceNumber
+          : `INV-${studentData.studentCode}-${new Date().getFullYear()}`,
+      date: new Date().toLocaleDateString('en-IN', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      }),
+      paymentDate: latestPayment?.paidAt
+        ? new Date(latestPayment.paidAt).toLocaleDateString('en-IN', {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+          })
+        : undefined,
+      status: overallStatus === 'PAID' ? 'PAID' : overallStatus === 'PARTIAL' ? 'PARTIAL' : 'UNPAID',
+      studentName: studentData.name || accountFallback?.name || 'Student',
+      studentCode: studentData.studentCode || accountFallback?.studentCode || '',
+      admissionNumber: studentData.admissionNumber || accountFallback?.admissionNumber || '',
+      phone: studentData.phone || accountFallback?.phone,
+      email: studentData.email || accountFallback?.email,
+      parentName: studentData.parentName,
+      parentPhone: studentData.parentPhone,
+      courseOrClass: (detail.enrolledCourses || accountFallback?.enrolledCourses || [])
+        .map((c: any) => c.courseName)
+        .join(', '),
+      batch: (detail.enrolledCourses || accountFallback?.enrolledCourses || [])
+        .map((c: any) => c.batchName)
+        .filter(Boolean)
+        .join(', '),
+      items,
+      totalBilled: consolidated?.consolidatedTotalBilled ?? accountFallback?.consolidatedBilled ?? 0,
+      totalDiscount: consolidated?.consolidatedDiscounts ?? accountFallback?.consolidatedDiscounts ?? 0,
+      totalPaid: consolidated?.consolidatedPaid ?? accountFallback?.consolidatedPaid ?? 0,
+      totalBalance: consolidated?.consolidatedBalance ?? accountFallback?.consolidatedBalance ?? 0,
+      paymentMethod: derivedMethod,
+      paymentReference: derivedRef || undefined,
+      recordedBy: latestPayment?.recordedBy || 'Accounts Office',
+    });
+  };
+
   const handleDownloadStudentPaidInvoice = async (account: StudentAccountSummary) => {
     try {
-      const detail: any = await ApiClient.fetch(`/fees/students/${account.id}/account`);
-      const courseFees = detail?.courseFees || [];
-      const payments = detail?.payments || [];
-      const latestPayment = payments.length > 0 ? payments[0] : null;
-      const studentData = detail?.student || {};
-
-      const items =
-        courseFees.length > 0
-          ? courseFees.map((cf: any) => ({
-              description: `${cf.courseName}${cf.subjectName ? ` (${cf.subjectName})` : ''}`,
-              courseName: cf.billingPeriod ? `Billing Period: ${cf.billingPeriod}` : undefined,
-              amount: cf.totalAmount,
-              discount: cf.discountAmount,
-              paid: cf.paidAmount,
-              balance: cf.balanceAmount,
-              billingPeriod: cf.billingPeriod || null,
-            }))
-          : account.enrolledCourses.map((c) => ({
-              description: `${c.courseName}${c.subjectName ? ` (${c.subjectName})` : ''}`,
-              amount: account.consolidatedBilled,
-              discount: account.consolidatedDiscounts,
-              paid: account.consolidatedPaid,
-              balance: account.consolidatedBalance,
-            }));
-
-      downloadOrPrintSimpleInvoice({
-        invoiceNumber:
-          courseFees.length === 1 && courseFees[0].invoiceNumber
-            ? courseFees[0].invoiceNumber
-            : `INV-${account.studentCode}-${new Date().getFullYear()}`,
-        date: new Date().toLocaleDateString('en-IN', {
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-        }),
-        paymentDate: latestPayment?.paidAt
-          ? new Date(latestPayment.paidAt).toLocaleDateString('en-IN', {
-              year: 'numeric',
-              month: 'short',
-              day: 'numeric',
-            })
-          : null,
-        status:
-          account.overallStatus === 'PAID'
-            ? 'PAID'
-            : account.overallStatus === 'PARTIAL'
-            ? 'PARTIAL'
-            : 'UNPAID',
-        studentName: account.name,
-        studentCode: account.studentCode,
-        admissionNumber: account.admissionNumber || studentData.admissionNumber,
-        phone: account.phone || studentData.phone,
-        email: account.email || studentData.email,
-        parentName: studentData.parentName,
-        parentPhone: studentData.parentPhone,
-        courseOrClass: account.enrolledCourses.map((c) => c.courseName).join(', '),
-        batch: account.enrolledCourses.map((c) => c.batchName).filter(Boolean).join(', '),
-        items,
-        totalBilled: account.consolidatedBilled,
-        totalDiscount: account.consolidatedDiscounts,
-        totalPaid: account.consolidatedPaid,
-        totalBalance: account.consolidatedBalance,
-        paymentMethod: latestPayment?.paymentMethod || 'UPI / CASH',
-        paymentReference: latestPayment?.reference || undefined,
-        recordedBy: latestPayment?.recordedBy || 'Accounts Office',
-      });
+      const cycle = filterBillingCycle || getCurrentMonthBillingCycle();
+      const queryStr = cycle && cycle !== 'ALL' ? `?billingCycle=${encodeURIComponent(cycle)}` : '';
+      const detail: any = await ApiClient.fetch(`/fees/students/${account.id}/account${queryStr}`);
+      downloadConsolidatedStudentReceipt(detail, account);
     } catch (err) {
       downloadOrPrintSimpleInvoice({
         invoiceNumber: `INV-${account.studentCode}`,
@@ -1197,7 +1272,39 @@ export default function FeesPage() {
     }
   };
 
-  const handleDownloadSingleInvoicePdf = (inv: InvoiceRowItem) => {
+  const handleDownloadSingleInvoicePdf = async (inv: InvoiceRowItem) => {
+    try {
+      if (inv.student?.id) {
+        const queryStr = inv.billingPeriod
+          ? `?billingCycle=${encodeURIComponent(inv.billingPeriod)}`
+          : '';
+        const detail: any = await ApiClient.fetch(`/fees/students/${inv.student.id}/account${queryStr}`);
+        const matchingPayments = (detail?.payments || []).filter((p: any) =>
+          Array.isArray(p.allocations) &&
+          p.allocations.some((a: any) => !a.isReversed && a.invoiceId === inv.id),
+        );
+        if (matchingPayments.length > 0) {
+          const singleDetail = {
+            ...detail,
+            courseFees: (detail.courseFees || []).filter((cf: any) => cf.invoiceId === inv.id),
+            payments: matchingPayments,
+            consolidatedAccount: {
+              ...detail.consolidatedAccount,
+              consolidatedTotalBilled: inv.totalAmount,
+              consolidatedDiscounts: inv.discountAmount,
+              consolidatedPaid: inv.paidAmount,
+              consolidatedBalance: inv.balanceAmount,
+              overallStatus: inv.status === 'PAID' ? 'PAID' : inv.status === 'PARTIAL' ? 'PARTIAL' : 'UNPAID',
+            },
+          };
+          downloadConsolidatedStudentReceipt(singleDetail);
+          return;
+        }
+      }
+    } catch {
+      // Fall back to direct invoice payload if account lookup is unavailable
+    }
+
     downloadOrPrintSimpleInvoice({
       invoiceNumber: inv.invoiceNumber,
       date: new Date().toLocaleDateString('en-IN', {
@@ -1227,7 +1334,6 @@ export default function FeesPage() {
       totalDiscount: inv.discountAmount,
       totalPaid: inv.paidAmount,
       totalBalance: inv.balanceAmount,
-      paymentMethod: 'CASH / UPI',
     });
   };
 
@@ -1295,6 +1401,16 @@ export default function FeesPage() {
   const generatePaymentIdempotencyKey = () =>
     `PAY-UI-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
 
+  const syncCollectionAmountsForNet = (netFee: number, advToUse: number) => {
+    const remainingCashDue = Math.max(0, netFee - advToUse);
+    setPaymentAmount(remainingCashDue);
+    if (paymentMethodMode === 'CASH_UPI') {
+      const half = Math.round(remainingCashDue / 2);
+      setSplitCashAmount(half);
+      setSplitUpiAmount(remainingCashDue - half);
+    }
+  };
+
   const loadPaymentInvoicesForCycle = async (
     studentId: string,
     targetCycle: string,
@@ -1307,12 +1423,18 @@ export default function FeesPage() {
     setPaymentAmount(0);
     setSplitCashAmount(0);
     setSplitUpiAmount(0);
+    setModalAvailableAdvance(0);
+    setUseAdvanceWallet(false);
+    setAdvanceAppliedInput(0);
     setPaymentModalError(null);
 
     try {
       const detail: any = await ApiClient.fetch(
         `/fees/students/${studentId}/account?billingCycle=${encodeURIComponent(targetCycle)}`,
       );
+      const advBal = Math.max(0, Number(detail?.advanceSummary?.availableBalance || 0));
+      setModalAvailableAdvance(advBal);
+
       const openInvs = (detail.courseFees || []).filter(
         (f: CourseFeeDetail) => f.status === 'UNPAID' || f.status === 'PARTIAL',
       );
@@ -1628,12 +1750,16 @@ export default function FeesPage() {
       alert('Please select a student');
       return;
     }
-    if (paymentAmount <= 0) {
-      alert('Payment amount must be greater than zero');
+    const cashUpiVal = Math.max(0, Number(paymentAmount) || 0);
+    const advVal = effectiveAdvanceApplied;
+    const totalSettledVal = cashUpiVal + advVal;
+
+    if (totalSettledVal <= 0) {
+      alert('Total collection amount (Cash/UPI + Advance Applied) must be greater than zero');
       return;
     }
-    if (!paymentProofFile && !paymentProofName) {
-      setProofError('Payment proof document (receipt slip, screenshot, or PDF) is required for fee updates');
+    if (cashUpiVal > 0 && !paymentProofFile && !paymentProofName) {
+      setProofError('Payment proof document (receipt slip, screenshot, or PDF) is required when collecting Cash/UPI fees');
       return;
     }
 
@@ -1662,7 +1788,10 @@ export default function FeesPage() {
       let finalReference = String(paymentReference || '').trim();
       let methodNote = '';
 
-      if (paymentMethodMode === 'CASH') {
+      if (cashUpiVal === 0 && advVal > 0) {
+        finalMethod = 'CASH';
+        methodNote = `[Settled via Advance Balance: ₹${advVal.toLocaleString()}]`;
+      } else if (paymentMethodMode === 'CASH') {
         finalMethod = 'CASH';
         methodNote = '[Payment Method: CASH]';
       } else if (paymentMethodMode === 'UPI') {
@@ -1685,7 +1814,8 @@ export default function FeesPage() {
 
       let payload: any = {
         studentId: paymentStudentId,
-        amount: Number(paymentAmount),
+        amount: cashUpiVal,
+        ...(advVal > 0 ? { advanceAmount: advVal } : {}),
         paymentMethod: finalMethod,
         reference: finalReference || undefined,
         notes: combinedNotes || undefined,
@@ -1698,23 +1828,28 @@ export default function FeesPage() {
       }
 
       if (paymentMode === 'MULTI') {
-        const allocArray = Object.entries(multiAllocations)
-          .filter(([_, amt]) => Number(amt) > 0)
-          .map(([invId, amt]) => ({
-            invoiceId: invId,
-            amount: Number(amt),
-          }));
+        let remToDistribute = totalSettledVal;
+        const allocArray: { invoiceId: string; amount: number }[] = [];
+        for (const inv of studentOpenInvoices) {
+          if (remToDistribute <= 0) break;
+          const invBal = Number(inv.balanceAmount || 0);
+          const take = Math.min(remToDistribute, invBal);
+          if (take > 0) {
+            allocArray.push({ invoiceId: inv.id, amount: take });
+            remToDistribute = Math.round((remToDistribute - take) * 100) / 100;
+          }
+        }
 
         const allocSum = allocArray.reduce((sum, a) => sum + a.amount, 0);
-        if (allocSum !== Number(paymentAmount)) {
-          alert(`The sum of course allocations (Rs. ${allocSum}) must exactly equal the total payment amount (Rs. ${paymentAmount})`);
+        if (Math.abs(allocSum - totalSettledVal) > 0.01) {
+          alert(`The sum of course allocations (Rs. ${allocSum}) must match total settled amount (Rs. ${totalSettledVal})`);
           setLoading(false);
           return;
         }
 
         payload.allocations = allocArray;
-      } else if (selectedSingleInvoiceId) {
-        payload.invoiceId = selectedSingleInvoiceId;
+      } else if (selectedSingleInvoiceId || currentSelectedInvoice?.id) {
+        payload.invoiceId = selectedSingleInvoiceId || currentSelectedInvoice?.id;
       }
 
       const res: any = await ApiClient.fetch('/fees/payments', {
@@ -1746,14 +1881,23 @@ export default function FeesPage() {
 
       const discMsg = appliedDisc > 0 ? ` (with ₹${appliedDisc.toLocaleString()} discount: "${String(paymentDiscountReason || '').trim()}")` : '';
 
-      if (paymentProofFile && !proofUploadSuccess) {
+      if (cashUpiVal > 0 && paymentProofFile && !proofUploadSuccess) {
         setErrorMsg(
           `Payment registered (${res.receiptNumber}), but payment proof upload FAILED: ${proofUploadError}. Please open payment details to retry proof upload.`,
+        );
+      } else if (advVal > 0 && cashUpiVal === 0) {
+        setSuccessMsg(
+          `₹${advVal.toLocaleString()} settled from Advance Balance successfully${discMsg} for ${collectionMonth} (Ref: ${res.receiptNumber})!`,
+        );
+      } else if (advVal > 0 && cashUpiVal > 0) {
+        const proofSuffix = paymentProofFile ? ' • Proof verified & encrypted in private S3' : '';
+        setSuccessMsg(
+          `Settled ₹${totalSettledVal.toLocaleString()} (₹${advVal.toLocaleString()} Advance + ₹${cashUpiVal.toLocaleString()} ${finalMethod})${discMsg} for ${collectionMonth} (Receipt: ${res.receiptNumber})!${proofSuffix}`,
         );
       } else {
         const proofSuffix = paymentProofFile ? ' • Proof verified & encrypted in private S3' : '';
         setSuccessMsg(
-          `Payment of ₹${Number(paymentAmount).toLocaleString()} recorded successfully${discMsg} for ${collectionMonth} (Receipt: ${res.receiptNumber})!${proofSuffix}`,
+          `Payment of ₹${cashUpiVal.toLocaleString()} recorded successfully${discMsg} for ${collectionMonth} (Receipt: ${res.receiptNumber})!${proofSuffix}`,
         );
       }
 
@@ -1761,6 +1905,9 @@ export default function FeesPage() {
       setPaymentDiscount('');
       setPaymentDiscountReason('');
       setDiscountError(null);
+      setUseAdvanceWallet(false);
+      setAdvanceAppliedInput(0);
+      setModalAvailableAdvance(0);
       handleRemoveProof();
 
       // Auto-load receipt
@@ -2720,10 +2867,18 @@ export default function FeesPage() {
     : studentOpenInvoices.reduce((sum, inv) => sum + inv.balanceAmount, 0);
   const appliedPaymentDiscount = Math.max(0, Number(paymentDiscount) || 0);
   const modalNetPayable = Math.max(0, modalTargetBalance - appliedPaymentDiscount);
-  const modalRemainingBalance = Math.max(0, modalNetPayable - (Number(paymentAmount) || 0));
-  const isPartialPayment = Number(paymentAmount) > 0 && Number(paymentAmount) < modalNetPayable;
-  const isFullPayment = Number(paymentAmount) >= modalNetPayable && modalNetPayable > 0;
-  const isExcessPayment = Number(paymentAmount) > modalNetPayable && modalNetPayable > 0;
+  const maxAdvanceApplicable = Math.min(modalAvailableAdvance, modalNetPayable);
+  const effectiveAdvanceApplied = useAdvanceWallet
+    ? Math.min(maxAdvanceApplicable, Math.max(0, Number(advanceAppliedInput) || 0))
+    : 0;
+  const modalCashPayableDue = Math.max(0, modalNetPayable - effectiveAdvanceApplied);
+  const cashUpiAmount = Math.max(0, Number(paymentAmount) || 0);
+  const modalTotalPayingNow = cashUpiAmount + effectiveAdvanceApplied;
+  const modalRemainingBalance = Math.max(0, modalNetPayable - modalTotalPayingNow);
+  const isPureAdvanceSettlement = effectiveAdvanceApplied > 0 && cashUpiAmount === 0;
+  const isPartialPayment = modalTotalPayingNow > 0 && modalTotalPayingNow < modalNetPayable;
+  const isFullPayment = modalTotalPayingNow >= modalNetPayable && modalNetPayable > 0;
+  const isExcessPayment = modalTotalPayingNow > modalNetPayable && modalNetPayable > 0;
 
   // Filter available subjects dynamically from the courses
   const availableSubjectsForFilter: { id: string; name: string }[] = useMemo(() => {
@@ -5701,22 +5856,38 @@ export default function FeesPage() {
                       </p>
                     </div>
                   ) : (
-                    selectedStudentDetail.payments.map((p) => (
+                    selectedStudentDetail.payments.map((p) => {
+                      const isAdvanceEntry = Boolean(p.isAdvanceAllocation || p.paymentMethod === 'ADVANCE_WALLET');
+                      return (
                       <div
                         key={p.id}
-                        className="bg-white p-4 rounded-xl border border-neutral-200 shadow-subtle hover:border-[#FF8500]/40 transition space-y-3"
+                        className={`p-4 rounded-xl border shadow-subtle transition space-y-3 ${
+                          isAdvanceEntry
+                            ? 'bg-emerald-50/30 border-emerald-200 hover:border-emerald-400'
+                            : 'bg-white border-neutral-200 hover:border-[#FF8500]/40'
+                        }`}
                       >
                         {/* Payment Card Header */}
                         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-neutral-100 pb-2.5">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              onClick={() => handleViewReceipt(p.id)}
-                              className="font-mono font-bold text-xs text-[#CC6B00] hover:text-[#995000] bg-[#FFF4E5] px-2.5 py-1 rounded-lg border border-[#FFD199] hover:underline flex items-center gap-1.5 transition cursor-pointer"
-                              title="Click to view and print official receipt"
-                            >
-                              <Receipt className="w-3.5 h-3.5 text-[#FF8500]" />
-                              <span>{p.receiptNumber}</span>
-                            </button>
+                            {isAdvanceEntry ? (
+                              <span
+                                className="font-mono font-bold text-xs text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-300 flex items-center gap-1.5"
+                                title="Settled using existing Student Advance Credit"
+                              >
+                                <Wallet className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>{p.receiptNumber}</span>
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() => handleViewReceipt(p.id)}
+                                className="font-mono font-bold text-xs text-[#CC6B00] hover:text-[#995000] bg-[#FFF4E5] px-2.5 py-1 rounded-lg border border-[#FFD199] hover:underline flex items-center gap-1.5 transition cursor-pointer"
+                                title="Click to view and print official receipt"
+                              >
+                                <Receipt className="w-3.5 h-3.5 text-[#FF8500]" />
+                                <span>{p.receiptNumber}</span>
+                              </button>
+                            )}
 
                             <span className="text-neutral-300 text-xs">•</span>
 
@@ -5740,23 +5911,30 @@ export default function FeesPage() {
 
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
-                                p.paymentMethod === 'UPI'
+                                isAdvanceEntry
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : p.paymentMethod === 'UPI'
                                   ? 'bg-purple-50 text-purple-700 border border-purple-200'
                                   : p.paymentMethod === 'CASH'
                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                   : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                               }`}
                             >
-                              {p.paymentMethod === 'UPI' && <Smartphone className="w-3 h-3 text-purple-600" />}
-                              {p.paymentMethod === 'CASH' && <Banknote className="w-3 h-3 text-emerald-600" />}
-                              {p.paymentMethod}
+                              {isAdvanceEntry && <Wallet className="w-3 h-3 text-emerald-700" />}
+                              {!isAdvanceEntry && p.paymentMethod === 'UPI' && <Smartphone className="w-3 h-3 text-purple-600" />}
+                              {!isAdvanceEntry && p.paymentMethod === 'CASH' && <Banknote className="w-3 h-3 text-emerald-600" />}
+                              {isAdvanceEntry
+                                ? p.originalAdvanceMethod
+                                  ? `ADVANCE (${p.originalAdvanceMethod})`
+                                  : 'ADVANCE WALLET'
+                                : p.paymentMethod}
                             </span>
 
                             <Badge variant={p.status === 'COMPLETED' ? 'success' : 'error'}>
-                              {p.status}
+                              {isAdvanceEntry ? 'ADVANCE APPLIED' : p.status}
                             </Badge>
 
-                            {isSuperAdmin && (
+                            {isSuperAdmin && !isAdvanceEntry && (
                               <div className="flex items-center gap-1 ml-1">
                                 {p.status !== 'REVERSED' && (
                                   <button
@@ -5800,6 +5978,44 @@ export default function FeesPage() {
                         </div>
 
                         {/* Transaction Reference & Proof Details Grid */}
+                        {isAdvanceEntry ? (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                            <div className="p-2.5 rounded-lg bg-white border border-emerald-200/80 space-y-1">
+                              <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
+                                Advance Credit Source & Reference
+                              </span>
+                              <div className="font-mono text-xs font-semibold text-neutral-800">
+                                Receipt: {p.receiptNumber}
+                                {p.originalAdvanceMethod ? ` • Paid via ${p.originalAdvanceMethod}` : ''}
+                              </div>
+                              {p.advanceCollectedDate && (
+                                <div className="text-[11px] text-neutral-500">
+                                  Advance Deposited: {formatDateTime12h(p.advanceCollectedDate)}
+                                </div>
+                              )}
+                              {p.reference && (
+                                <div className="text-[11px] text-neutral-600 font-mono">
+                                  UTR / Ref: {p.reference}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="p-2.5 rounded-lg bg-white border border-emerald-200/80 space-y-1">
+                              <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
+                                Settlement Audit Details
+                              </span>
+                              <div className="flex items-center gap-1.5 text-emerald-700 font-semibold">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Deducted from Student Advance Wallet</span>
+                              </div>
+                              {p.notes && (
+                                <div className="text-[11px] text-neutral-600 break-words">
+                                  {p.notes}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                           {/* Box 1: Transaction Number / Reference with 1-Click Copy */}
                           <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200/80 space-y-1">
@@ -5925,11 +6141,13 @@ export default function FeesPage() {
                             )}
                           </div>
                         </div>
+                        )}
 
                         {/* Staff & Allocations Row */}
                         <div className="pt-2 border-t border-neutral-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[11px] text-neutral-500">
                           <div>
-                            Recorded by: <span className="font-semibold text-neutral-700">{p.recordedBy}</span>
+                            {isAdvanceEntry ? 'Applied by: ' : 'Recorded by: '}
+                            <span className="font-semibold text-neutral-700">{p.recordedBy}</span>
                           </div>
 
                           {p.allocations && p.allocations.length > 0 && (
@@ -5947,7 +6165,8 @@ export default function FeesPage() {
                           )}
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -6099,22 +6318,31 @@ export default function FeesPage() {
                                   className="flex items-center justify-between py-1 px-2 rounded bg-neutral-50 border border-neutral-100 text-[11px]"
                                 >
                                   <div className="flex items-center gap-2">
-                                    <button
-                                      onClick={() => handleViewReceipt(alloc.paymentId)}
-                                      className="font-mono font-bold text-[#CC6B00] hover:underline"
-                                    >
-                                      {alloc.receiptNumber}
-                                    </button>
+                                    {alloc.isAdvanceAllocation ? (
+                                      <span className="font-mono font-bold text-emerald-700 flex items-center gap-1">
+                                        <Wallet className="w-3 h-3" />
+                                        {alloc.receiptNumber}
+                                      </span>
+                                    ) : (
+                                      <button
+                                        onClick={() => handleViewReceipt(alloc.paymentId)}
+                                        className="font-mono font-bold text-[#CC6B00] hover:underline"
+                                      >
+                                        {alloc.receiptNumber}
+                                      </button>
+                                    )}
                                     <span className="text-neutral-500 font-mono">
                                       • {new Date(alloc.paymentDate).toLocaleDateString()}
                                     </span>
-                                    <span className="text-neutral-400">({alloc.paymentMethod})</span>
+                                    <span className={alloc.isAdvanceAllocation ? 'text-emerald-700 font-semibold' : 'text-neutral-400'}>
+                                      ({alloc.paymentMethod})
+                                    </span>
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <strong className="font-mono text-black">
                                       ₹{alloc.allocatedAmount.toLocaleString()}
                                     </strong>
-                                    {isSuperAdmin && (
+                                    {isSuperAdmin && !alloc.isAdvanceAllocation && (
                                       <div className="flex items-center gap-1">
                                         {(() => {
                                           const matchedPay = selectedStudentDetail.payments?.find(
@@ -6188,46 +6416,7 @@ export default function FeesPage() {
                     <Button
                       variant="outline"
                       className="border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 font-semibold flex items-center gap-1.5"
-                      onClick={() => {
-                        downloadOrPrintSimpleInvoice({
-                          invoiceNumber: `INV-${selectedStudentDetail.student.studentCode}-${new Date().getFullYear()}`,
-                          date: new Date().toLocaleDateString('en-IN', {
-                            year: 'numeric',
-                            month: 'short',
-                            day: 'numeric',
-                          }),
-                          status:
-                            selectedStudentDetail.consolidatedAccount.overallStatus === 'PAID'
-                              ? 'PAID'
-                              : 'PARTIAL',
-                          studentName: selectedStudentDetail.student.name,
-                          studentCode: selectedStudentDetail.student.studentCode,
-                          admissionNumber: selectedStudentDetail.student.admissionNumber,
-                          phone: selectedStudentDetail.student.phone,
-                          email: selectedStudentDetail.student.email,
-                          parentName: selectedStudentDetail.student.parentName,
-                          parentPhone: selectedStudentDetail.student.parentPhone,
-                          courseOrClass: selectedStudentDetail.enrolledCourses.map((c) => c.courseName).join(', '),
-                          batch: selectedStudentDetail.enrolledCourses.map((c) => c.batchName).filter(Boolean).join(', '),
-                          items: selectedStudentDetail.courseFees.map((cf) => ({
-                            description: `${cf.courseName}${cf.subjectName ? ` (${cf.subjectName})` : ''}`,
-                            courseName: cf.billingPeriod ? `Period: ${cf.billingPeriod}` : undefined,
-                            amount: cf.totalAmount,
-                            discount: cf.discountAmount,
-                            paid: cf.paidAmount,
-                            balance: cf.balanceAmount,
-                            billingPeriod: cf.billingPeriod,
-                          })),
-                          totalBilled:
-                            selectedStudentDetail.consolidatedAccount.consolidatedTotalBilled,
-                          totalDiscount:
-                            selectedStudentDetail.consolidatedAccount.consolidatedDiscounts,
-                          totalPaid:
-                            selectedStudentDetail.consolidatedAccount.consolidatedPaid,
-                          totalBalance:
-                            selectedStudentDetail.consolidatedAccount.consolidatedBalance,
-                        });
-                      }}
+                      onClick={() => downloadConsolidatedStudentReceipt(selectedStudentDetail)}
                     >
                       <Download className="w-4 h-4 text-emerald-600" />
                       Download Paid Invoice (PDF)
@@ -6866,6 +7055,11 @@ export default function FeesPage() {
                                 <span className="font-mono text-xs font-bold text-amber-700">
                                   ₹{s.consolidatedBalance.toLocaleString()}
                                 </span>
+                                {(s.availableAdvanceBalance || 0) > 0 && (
+                                  <span className="block text-[9px] font-mono font-bold text-emerald-700">
+                                    Adv: ₹{s.availableAdvanceBalance?.toLocaleString()}
+                                  </span>
+                                )}
                               </div>
                             </button>
                           );
@@ -6901,6 +7095,7 @@ export default function FeesPage() {
                           {filteredModalStudents.map((s) => (
                             <option key={s.id} value={s.id}>
                               {s.name} ({s.studentCode}) • Due: ₹{s.consolidatedBalance.toLocaleString()}
+                              {(s.availableAdvanceBalance || 0) > 0 ? ` • Adv: ₹${s.availableAdvanceBalance?.toLocaleString()}` : ''}
                             </option>
                           ))}
                         </>
@@ -6962,7 +7157,13 @@ export default function FeesPage() {
                       )}
                     </div>
                   </div>
-                  <div className="text-xs shrink-0 flex items-center gap-1.5">
+                  <div className="text-xs shrink-0 flex flex-wrap items-center gap-1.5">
+                    {modalAvailableAdvance > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono font-bold flex items-center gap-1">
+                        <Wallet className="w-3 h-3 text-emerald-600" />
+                        Adv: ₹{modalAvailableAdvance.toLocaleString()}
+                      </span>
+                    )}
                     <span className="text-neutral-500 font-medium">Total Balance:</span>
                     <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-mono font-bold">
                       ₹{selectedPaymentStudent.consolidatedBalance.toLocaleString()}
@@ -6992,11 +7193,14 @@ export default function FeesPage() {
                       key={inv.id}
                       type="button"
                       onClick={() => {
+                        setPaymentMode('SINGLE');
                         setSelectedSingleInvoiceId(inv.id);
-                        setPaymentAmount(inv.balanceAmount);
-                        const half = Math.round(inv.balanceAmount / 2);
-                        setSplitCashAmount(half);
-                        setSplitUpiAmount(inv.balanceAmount - half);
+                        const nextNet = Math.max(0, inv.balanceAmount - appliedPaymentDiscount);
+                        const nextAdv = useAdvanceWallet
+                          ? Math.min(modalAvailableAdvance, nextNet, advanceAppliedInput || Math.min(modalAvailableAdvance, nextNet))
+                          : 0;
+                        if (useAdvanceWallet) setAdvanceAppliedInput(nextAdv);
+                        syncCollectionAmountsForNet(nextNet, nextAdv);
                       }}
                       className={`px-2.5 py-1 rounded-lg text-left border transition-all text-xs shrink-0 cursor-pointer ${
                         isSel
@@ -7087,12 +7291,26 @@ export default function FeesPage() {
                   <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
                     <label className="text-xs font-bold text-neutral-800 flex items-center gap-1.5">
                       <Paperclip className="w-3.5 h-3.5 text-[#FF8500] shrink-0" />
-                      <span>Payment Proof Document</span> <span className="text-rose-500">*</span>
+                      <span>Payment Proof Document</span>
+                      {cashUpiAmount > 0 ? (
+                        <span className="text-rose-500">*</span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                          Optional (Advance Used)
+                        </span>
+                      )}
                     </label>
                     <span className="text-[9px] text-neutral-500 font-bold uppercase tracking-wider bg-neutral-200/60 px-1.5 py-0.5 rounded shrink-0">
                       Private S3 Encrypted
                     </span>
                   </div>
+
+                  {isPureAdvanceSettlement && !paymentProofFile && (
+                    <div className="mb-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-medium flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>Settling ₹{effectiveAdvanceApplied.toLocaleString()} from verified Advance Balance — no new proof required.</span>
+                    </div>
+                  )}
 
                   {compressingProof ? (
                     <div className="flex items-center justify-center gap-2.5 p-4 bg-white rounded-lg border border-neutral-200 text-xs text-neutral-600">
@@ -7229,12 +7447,11 @@ export default function FeesPage() {
                               setPaymentDiscount('');
                               setPaymentDiscountReason('');
                               setDiscountError(null);
-                              setPaymentAmount(modalTargetBalance);
-                              if (paymentMethodMode === 'CASH_UPI') {
-                                const half = Math.round(modalTargetBalance / 2);
-                                setSplitCashAmount(half);
-                                setSplitUpiAmount(modalTargetBalance - half);
-                              }
+                              const nextAdv = useAdvanceWallet
+                                ? Math.min(modalAvailableAdvance, modalTargetBalance, advanceAppliedInput)
+                                : 0;
+                              if (useAdvanceWallet) setAdvanceAppliedInput(nextAdv);
+                              syncCollectionAmountsForNet(modalTargetBalance, nextAdv);
                             }}
                             className="text-[10px] text-neutral-400 hover:text-rose-600 underline cursor-pointer"
                           >
@@ -7261,12 +7478,11 @@ export default function FeesPage() {
                               setDiscountError(null);
                             }
                             const net = Math.max(0, modalTargetBalance - disc);
-                            setPaymentAmount(net);
-                            if (paymentMethodMode === 'CASH_UPI') {
-                              const half = Math.round(net / 2);
-                              setSplitCashAmount(half);
-                              setSplitUpiAmount(net - half);
-                            }
+                            const nextAdv = useAdvanceWallet
+                              ? Math.min(modalAvailableAdvance, net, advanceAppliedInput)
+                              : 0;
+                            if (useAdvanceWallet) setAdvanceAppliedInput(nextAdv);
+                            syncCollectionAmountsForNet(net, nextAdv);
                           }}
                           className={`w-full pl-6 pr-2.5 py-1.5 bg-neutral-50 border rounded-lg font-mono font-bold text-xs text-black focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF8500] ${
                             discountError ? 'border-rose-300 ring-1 ring-rose-300' : 'border-neutral-300'
@@ -7331,6 +7547,125 @@ export default function FeesPage() {
                   )}
                 </div>
 
+                {/* Advance Wallet Reuse Card (shown whenever student has available advance balance) */}
+                {modalAvailableAdvance > 0 && (
+                  <div className={`p-2.5 sm:p-3 rounded-xl border transition-all space-y-2 ${
+                    useAdvanceWallet
+                      ? 'bg-emerald-50/80 border-emerald-300 shadow-2xs'
+                      : 'bg-white border-emerald-200/80 shadow-2xs'
+                  }`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-bold text-neutral-900">Student Advance Balance</span>
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              Available: ₹{modalAvailableAdvance.toLocaleString()}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-neutral-500 block">
+                            Apply existing advance from /students towards this fee cycle
+                          </span>
+                        </div>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none px-2.5 py-1 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-50 transition">
+                        <input
+                          type="checkbox"
+                          checked={useAdvanceWallet}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setUseAdvanceWallet(checked);
+                            if (checked) {
+                              const autoAdv = Math.min(modalAvailableAdvance, modalNetPayable);
+                              setAdvanceAppliedInput(autoAdv);
+                              syncCollectionAmountsForNet(modalNetPayable, autoAdv);
+                              if (autoAdv >= modalNetPayable) {
+                                setProofError(null);
+                              }
+                            } else {
+                              setAdvanceAppliedInput(0);
+                              syncCollectionAmountsForNet(modalNetPayable, 0);
+                            }
+                          }}
+                          className="w-3.5 h-3.5 accent-emerald-600 rounded cursor-pointer"
+                        />
+                        <span className="text-[11px] font-bold text-emerald-800">
+                          {useAdvanceWallet ? 'Using Advance' : 'Use Advance'}
+                        </span>
+                      </label>
+                    </div>
+
+                    {useAdvanceWallet && (
+                      <div className="pt-2 border-t border-emerald-200/80 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <label className="text-[11px] font-semibold text-emerald-900">
+                            Advance Amount to Apply (₹)
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const maxAdv = Math.min(modalAvailableAdvance, modalNetPayable);
+                                setAdvanceAppliedInput(maxAdv);
+                                syncCollectionAmountsForNet(modalNetPayable, maxAdv);
+                                if (maxAdv >= modalNetPayable) setProofError(null);
+                              }}
+                              className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 transition cursor-pointer"
+                            >
+                              Max (₹{maxAdvanceApplicable.toLocaleString()})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const halfAdv = Math.round(maxAdvanceApplicable / 2);
+                                setAdvanceAppliedInput(halfAdv);
+                                syncCollectionAmountsForNet(modalNetPayable, halfAdv);
+                              }}
+                              className="px-2 py-0.5 text-[10px] font-bold rounded bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-300 transition cursor-pointer"
+                            >
+                              50%
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="relative">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-bold text-emerald-600 text-xs">₹</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max={maxAdvanceApplicable}
+                            value={advanceAppliedInput || ''}
+                            onChange={(e) => {
+                              const rawVal = Math.max(0, Number(e.target.value) || 0);
+                              const clamped = Math.min(maxAdvanceApplicable, rawVal);
+                              setAdvanceAppliedInput(clamped);
+                              syncCollectionAmountsForNet(modalNetPayable, clamped);
+                              if (clamped >= modalNetPayable) setProofError(null);
+                            }}
+                            placeholder={`Up to ₹${maxAdvanceApplicable.toLocaleString()}`}
+                            className="w-full pl-6 pr-3 py-1.5 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-xs text-black focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] bg-white/90 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                          <span className="text-emerald-800 font-medium">
+                            Advance Applied: <strong className="font-mono">-₹{effectiveAdvanceApplied.toLocaleString()}</strong>
+                          </span>
+                          <span className="font-bold text-neutral-800">
+                            {modalCashPayableDue <= 0 ? (
+                              <span className="text-emerald-700">100% Covered by Advance (₹0 Cash/UPI needed)</span>
+                            ) : (
+                              <span>Remaining Cash/UPI Due: <strong className="font-mono text-[#CC6B00]">₹{modalCashPayableDue.toLocaleString()}</strong></span>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* 3 Payment Mode Buttons (ONLY Cash, UPI, Cash+UPI) */}
                 <div>
                   <label className="text-xs font-bold text-neutral-800 block mb-1.5">
@@ -7374,11 +7709,11 @@ export default function FeesPage() {
                       onClick={() => {
                         setPaymentMethodMode('CASH_UPI');
                         setPaymentMethod('UPI');
-                        if (splitCashAmount === 0 && splitUpiAmount === 0 && modalNetPayable > 0) {
-                          const half = Math.round(modalNetPayable / 2);
+                        if (splitCashAmount === 0 && splitUpiAmount === 0 && modalCashPayableDue > 0) {
+                          const half = Math.round(modalCashPayableDue / 2);
                           setSplitCashAmount(half);
-                          setSplitUpiAmount(modalNetPayable - half);
-                          setPaymentAmount(modalNetPayable);
+                          setSplitUpiAmount(modalCashPayableDue - half);
+                          setPaymentAmount(modalCashPayableDue);
                         }
                       }}
                       className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
@@ -7407,10 +7742,10 @@ export default function FeesPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            const half = Math.round(modalNetPayable / 2);
+                            const half = Math.round(modalCashPayableDue / 2);
                             setSplitCashAmount(half);
-                            setSplitUpiAmount(modalNetPayable - half);
-                            setPaymentAmount(modalNetPayable);
+                            setSplitUpiAmount(modalCashPayableDue - half);
+                            setPaymentAmount(modalCashPayableDue);
                           }}
                           className="px-2 py-0.5 text-[9px] sm:text-[10px] font-bold rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-800 transition cursor-pointer"
                         >
@@ -7419,9 +7754,9 @@ export default function FeesPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            setSplitCashAmount(modalNetPayable);
+                            setSplitCashAmount(modalCashPayableDue);
                             setSplitUpiAmount(0);
-                            setPaymentAmount(modalNetPayable);
+                            setPaymentAmount(modalCashPayableDue);
                           }}
                           className="px-2 py-0.5 text-[9px] sm:text-[10px] font-bold rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-800 transition cursor-pointer"
                         >
@@ -7431,8 +7766,8 @@ export default function FeesPage() {
                           type="button"
                           onClick={() => {
                             setSplitCashAmount(0);
-                            setSplitUpiAmount(modalNetPayable);
-                            setPaymentAmount(modalNetPayable);
+                            setSplitUpiAmount(modalCashPayableDue);
+                            setPaymentAmount(modalCashPayableDue);
                           }}
                           className="px-2 py-0.5 text-[9px] sm:text-[10px] font-bold rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-800 transition cursor-pointer"
                         >
@@ -7457,7 +7792,7 @@ export default function FeesPage() {
                           }}
                           placeholder="e.g. 1500"
                           className="w-full px-2.5 py-1.5 bg-neutral-50 border border-neutral-300 rounded-lg font-mono font-bold text-sm text-black focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF8500]"
-                          required
+                          required={modalCashPayableDue > 0}
                         />
                       </div>
 
@@ -7476,7 +7811,7 @@ export default function FeesPage() {
                           }}
                           placeholder="e.g. 1500"
                           className="w-full px-2.5 py-1.5 bg-neutral-50 border border-neutral-300 rounded-lg font-mono font-bold text-sm text-black focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF8500]"
-                          required
+                          required={modalCashPayableDue > 0}
                         />
                       </div>
                     </div>
@@ -7504,14 +7839,14 @@ export default function FeesPage() {
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setPaymentAmount(modalNetPayable)}
+                          onClick={() => setPaymentAmount(modalCashPayableDue)}
                           className="px-2 py-0.5 text-[10px] font-bold rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-800 transition cursor-pointer"
                         >
-                          Full (₹{modalNetPayable.toLocaleString()})
+                          Full (₹{modalCashPayableDue.toLocaleString()})
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPaymentAmount(Math.round(modalNetPayable / 2))}
+                          onClick={() => setPaymentAmount(Math.round(modalCashPayableDue / 2))}
                           className="px-2 py-0.5 text-[10px] font-bold rounded bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition cursor-pointer"
                         >
                           50% Partial
@@ -7523,12 +7858,12 @@ export default function FeesPage() {
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-neutral-400 text-sm">₹</span>
                       <input
                         type="number"
-                        min="1"
-                        value={paymentAmount || ''}
-                        onChange={(e) => setPaymentAmount(Number(e.target.value))}
-                        placeholder="Enter collection amount"
+                        min={effectiveAdvanceApplied > 0 ? '0' : '1'}
+                        value={paymentAmount || (effectiveAdvanceApplied > 0 ? '0' : '')}
+                        onChange={(e) => setPaymentAmount(Math.max(0, Number(e.target.value)))}
+                        placeholder={effectiveAdvanceApplied > 0 ? '0 (covered by advance)' : 'Enter collection amount'}
                         className="w-full pl-7 pr-3 py-1.5 bg-white border border-neutral-300 rounded-lg font-mono font-bold text-sm text-black focus:outline-none focus:ring-1 focus:ring-[#FF8500]"
-                        required
+                        required={effectiveAdvanceApplied === 0}
                       />
                     </div>
 
@@ -7572,7 +7907,15 @@ export default function FeesPage() {
                         <>
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                           <span className="text-emerald-800">
-                            {appliedPaymentDiscount > 0 ? 'SETTLED WITH CONCESSION' : 'FULL SETTLEMENT'}
+                            {isPureAdvanceSettlement
+                              ? 'SETTLED FROM ADVANCE'
+                              : effectiveAdvanceApplied > 0 && appliedPaymentDiscount > 0
+                              ? 'ADVANCE + CASH/UPI + CONCESSION'
+                              : effectiveAdvanceApplied > 0
+                              ? 'ADVANCE + CASH/UPI SETTLEMENT'
+                              : appliedPaymentDiscount > 0
+                              ? 'SETTLED WITH CONCESSION'
+                              : 'FULL SETTLEMENT'}
                           </span>
                         </>
                       ) : (
@@ -7584,7 +7927,7 @@ export default function FeesPage() {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-1.5 pt-1.5 border-t border-black/10 text-center">
+                  <div className={`grid grid-cols-2 ${effectiveAdvanceApplied > 0 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-1.5 mt-1.5 pt-1.5 border-t border-black/10 text-center`}>
                     <div className="bg-white/90 p-1.5 rounded-md border border-black/5">
                       <span className="text-[9px] text-neutral-500 uppercase block">Fee Due</span>
                       <span className="font-mono font-bold text-neutral-900 text-xs">
@@ -7597,10 +7940,18 @@ export default function FeesPage() {
                         {appliedPaymentDiscount > 0 ? `-₹${appliedPaymentDiscount.toLocaleString()}` : '₹0'}
                       </span>
                     </div>
+                    {effectiveAdvanceApplied > 0 && (
+                      <div className="bg-emerald-50/90 p-1.5 rounded-md border border-emerald-200">
+                        <span className="text-[9px] text-emerald-700 uppercase block font-bold">Advance</span>
+                        <span className="font-mono font-bold text-emerald-700 text-xs">
+                          -₹{effectiveAdvanceApplied.toLocaleString()}
+                        </span>
+                      </div>
+                    )}
                     <div className="bg-white/90 p-1.5 rounded-md border border-black/5">
-                      <span className="text-[9px] text-neutral-500 uppercase block">Paying Now</span>
+                      <span className="text-[9px] text-neutral-500 uppercase block">Cash / UPI</span>
                       <span className="font-mono font-bold text-[#CC6B00] text-xs">
-                        ₹{(Number(paymentAmount) || 0).toLocaleString()}
+                        ₹{cashUpiAmount.toLocaleString()}
                       </span>
                     </div>
                     <div className="bg-white/90 p-1.5 rounded-md border border-black/5">
@@ -7649,8 +8000,8 @@ export default function FeesPage() {
                         studentOpenInvoices.length === 0 ||
                         modalTargetBalance <= 0 ||
                         isExcessPayment ||
-                        Number(paymentAmount) <= 0 ||
-                        (!paymentProofFile && !paymentProofName) ||
+                        modalTotalPayingNow <= 0 ||
+                        (cashUpiAmount > 0 && !paymentProofFile && !paymentProofName) ||
                         (appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()) ||
                         Boolean(discountError)
                       }
@@ -7665,11 +8016,15 @@ export default function FeesPage() {
                         ? `No Due Fees for ${collectionMonth}`
                         : appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()
                         ? 'Provide Reason for Discount'
-                        : (!paymentProofFile && !paymentProofName)
+                        : cashUpiAmount > 0 && !paymentProofFile && !paymentProofName
                         ? 'Upload Proof to Record'
+                        : isPureAdvanceSettlement
+                        ? `Apply Advance Settlement (₹${effectiveAdvanceApplied.toLocaleString()})`
+                        : effectiveAdvanceApplied > 0
+                        ? `Settle (₹${effectiveAdvanceApplied.toLocaleString()} Adv + ₹${cashUpiAmount.toLocaleString()})`
                         : isPartialPayment
-                        ? `Record Partial Collection (₹${(Number(paymentAmount) || 0).toLocaleString()})`
-                        : `Record Settlement (₹${(Number(paymentAmount) || 0).toLocaleString()})`}
+                        ? `Record Partial Collection (₹${cashUpiAmount.toLocaleString()})`
+                        : `Record Settlement (₹${cashUpiAmount.toLocaleString()})`}
                     </Button>
                   </div>
               </div>
