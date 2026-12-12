@@ -333,6 +333,7 @@ export default function StudentsPage() {
   const [allocatingAdvance, setAllocatingAdvance] = useState(false);
   const [allocationError, setAllocationError] = useState<string | null>(null);
   const [allocationSuccess, setAllocationSuccess] = useState<string | null>(null);
+  const [deletingAdvanceEntryId, setDeletingAdvanceEntryId] = useState<string | null>(null);
 
   const fetchAdvanceSummary = async (studentId: string) => {
     try {
@@ -510,6 +511,118 @@ export default function StudentsPage() {
       setAllocationError(err.message || 'Failed to allocate advance');
     } finally {
       setAllocatingAdvance(false);
+    }
+  };
+
+  // Super Admin ONLY: Delete Unallocated Advance Balance Hold (allocated fees cannot be deleted)
+  const handleDeleteAdvanceEntry = async (entry: {
+    id: string;
+    type: 'COLLECTION' | 'ALLOCATION';
+    amount: number;
+    utilizedAmount?: number;
+    availableBalance?: number;
+    receiptNumber?: string;
+    invoiceNumber?: string;
+  }) => {
+    if (!isSuperAdmin || !selectedStudentForEnrollments) {
+      alert('Access Restricted: Only Super Admin can delete advance records.');
+      return;
+    }
+
+    if (entry.type === 'ALLOCATION') {
+      alert('Allocated advance fees cannot be deleted. Only unallocated balance hold amounts can be deleted.');
+      return;
+    }
+
+    const utilized = Number(entry.utilizedAmount || 0);
+    const available =
+      entry.availableBalance !== undefined
+        ? Number(entry.availableBalance)
+        : Math.max(0, Number(entry.amount || 0) - utilized);
+
+    if (available <= 0) {
+      alert('This advance deposit is fully allocated to fees and cannot be deleted.');
+      return;
+    }
+
+    const confirmMsg =
+      utilized > 0
+        ? `₹${utilized.toLocaleString('en-IN')} from advance "${entry.receiptNumber || entry.id}" is already allocated to fees and will remain untouched.\n\nAre you sure you want to DELETE only the unallocated balance hold of ₹${available.toLocaleString('en-IN')}? This action is audited and cannot be undone.`
+        : `Are you sure you want to permanently DELETE unallocated advance deposit "${entry.receiptNumber || entry.id}" (₹${available.toLocaleString('en-IN')})?\n\nThis action is audited and cannot be undone.`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      setDeletingAdvanceEntryId(entry.id);
+      setRecordAdvanceError(null);
+      setRecordAdvanceSuccess(null);
+
+      const url = `/students/${selectedStudentForEnrollments.id}/advances/${entry.id}`;
+      const res: any = await ApiClient.fetch(url, { method: 'DELETE' });
+      if (res?.summary) {
+        setAdvanceSummary(res.summary);
+      } else {
+        await fetchAdvanceSummary(selectedStudentForEnrollments.id);
+      }
+
+      setRecordAdvanceSuccess(
+        res?.mode === 'BALANCE_HOLD_ONLY'
+          ? `Unallocated balance hold of ₹${available.toLocaleString('en-IN')} deleted from ${entry.receiptNumber || 'advance'}. Allocated fee portion (₹${utilized.toLocaleString('en-IN')}) remains intact.`
+          : `Unallocated advance deposit ${entry.receiptNumber || ''} (₹${available.toLocaleString('en-IN')}) deleted successfully.`,
+      );
+      await loadData();
+    } catch (err: any) {
+      alert(err?.message || 'Failed to delete advance balance');
+    } finally {
+      setDeletingAdvanceEntryId(null);
+    }
+  };
+
+  // Super Admin ONLY: Delete ALL unallocated advance balance for this student (leaves allocated fees untouched)
+  const handleDeleteAllUnallocatedAdvance = async () => {
+    if (!isSuperAdmin || !selectedStudentForEnrollments) {
+      alert('Access Restricted: Only Super Admin can delete unallocated advance amounts.');
+      return;
+    }
+
+    const available = Number(advanceSummary?.availableBalance || 0);
+    const utilized = Number(advanceSummary?.totalUtilized || 0);
+    if (available <= 0) {
+      alert('No unallocated advance balance available to delete.');
+      return;
+    }
+
+    const confirmMsg =
+      utilized > 0
+        ? `Are you sure you want to DELETE only the unallocated advance balance of ₹${available.toLocaleString('en-IN')}?\n\nAlready allocated fees (₹${utilized.toLocaleString('en-IN')}) will NOT be deleted and will remain untouched. This action is audited and cannot be undone.`
+        : `Are you sure you want to permanently DELETE the unallocated advance balance of ₹${available.toLocaleString('en-IN')}?\n\nThis action is audited and cannot be undone.`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      setDeletingAdvanceEntryId('ALL_UNALLOCATED');
+      setRecordAdvanceError(null);
+      setRecordAdvanceSuccess(null);
+
+      const res: any = await ApiClient.fetch(
+        `/students/${selectedStudentForEnrollments.id}/advances/unallocated`,
+        { method: 'DELETE' },
+      );
+      if (res?.summary) {
+        setAdvanceSummary(res.summary);
+      } else {
+        await fetchAdvanceSummary(selectedStudentForEnrollments.id);
+      }
+
+      setRecordAdvanceSuccess(
+        `Unallocated advance balance of ₹${available.toLocaleString('en-IN')} deleted.${utilized > 0 ? ` Allocated fees (₹${utilized.toLocaleString('en-IN')}) remain intact.` : ''
+        }`,
+      );
+      await loadData();
+    } catch (err: any) {
+      alert(err?.message || 'Failed to delete unallocated advance balance');
+    } finally {
+      setDeletingAdvanceEntryId(null);
     }
   };
 
@@ -1822,959 +1935,945 @@ export default function StudentsPage() {
 
       <ResponsivePageContainer>
 
-      {/* Notifications */}
-      {successMsg && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between text-emerald-800 text-sm">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>{successMsg}</span>
-          </div>
-          <button onClick={() => setSuccessMsg(null)} className="text-emerald-600 hover:text-emerald-900 p-1">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-      {errorMsg && (
-        <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg flex items-center justify-between text-rose-800 text-sm">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-600" />
-            <span>{errorMsg}</span>
-          </div>
-          <button onClick={() => setErrorMsg(null)} className="text-rose-600 hover:text-rose-900 p-1">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Action Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-1 max-w-md">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by student name, code, or 3-digit code..."
-              className="w-full pl-9 pr-4 py-2 bg-white border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:ring-1 focus:ring-[#FF8500] focus:border-[#FF8500]"
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowAnalysisPanel(!showAnalysisPanel)}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold rounded-lg border transition ${
-              showAnalysisPanel || selectedSubjectFilter
-                ? 'bg-neutral-900 text-white border-neutral-900 shadow-xs'
-                : 'bg-white hover:bg-neutral-50 text-neutral-700 border-neutral-200'
-            }`}
-          >
-            <BarChart3 className={`w-4 h-4 ${showAnalysisPanel || selectedSubjectFilter ? 'text-[#FF8500]' : 'text-neutral-500'}`} />
-            <span>Analysis & Distribution</span>
-            {(selectedSubjectFilter || batchFilter) && (
-              <span className="w-2 h-2 rounded-full bg-[#FF8500]"></span>
-            )}
-          </button>
-
-          {isPrivileged && (
-            <>
-              <button
-                onClick={() => {
-                  setBulkStep('UPLOAD');
-                  setCsvContent('');
-                  setCsvRawHeaders([]);
-                  setCsvRawDataRows([]);
-                  setValidationReport(null);
-                  setImportSummary(null);
-                  setShowBulkModal(true);
-                }}
-                className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#FFF4E5] hover:bg-[#FFE8CC] text-[#CC6B00] text-sm font-semibold rounded-lg border border-[#FF8500]/30 transition shadow-2xs"
-              >
-                <Upload className="w-4 h-4 text-[#FF8500]" />
-                <span>Bulk Import CSV</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setErrorMsg(null);
-                  setManualModalError(null);
-                  setShowManualModal(true);
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-[#FF8500] hover:bg-[#E67700] text-white text-sm font-semibold rounded-lg shadow-subtle transition"
-              >
-                <Plus className="w-4 h-4" />
-                <span>New Student</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* FILTER CONTROLS TOOLBAR: Class / Course, Batch, Status */}
-      <div className="bg-white border border-neutral-200 rounded-xl p-3 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-500 uppercase tracking-wider mr-1">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#FF8500]" />
-            <span>Filters:</span>
-          </div>
-
-          {/* 1. Class / Course Filter */}
-          <div className="flex items-center gap-1.5 min-w-[210px] flex-1 sm:flex-initial">
-            <div className="relative w-full">
-              <BookOpen className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
-              <select
-                value={courseFilter}
-                onChange={(e) => {
-                  const newCourse = e.target.value;
-                  setCourseFilter(newCourse);
-                  if (newCourse) {
-                    const courseObj = courses.find((c) => c.id === newCourse);
-                    const batchExists = courseObj?.batches.some((b) => b.id === batchFilter);
-                    if (!batchExists) setBatchFilter('');
-                    const subjectExists = courseObj?.subjects?.some((s) => s.id === subjectFilter);
-                    if (!subjectExists) {
-                      setSubjectFilter('');
-                      setSelectedSubjectFilter('');
-                    }
-                  }
-                }}
-                className={`w-full pl-8 pr-7 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${
-                  courseFilter
-                    ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
-                    : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
-                }`}
-              >
-                <option value="">All Classes / Courses</option>
-                {courses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.code ? `(${c.code})` : ''}
-                  </option>
-                ))}
-              </select>
-              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
-            </div>
-          </div>
-
-          {/* 2. Batch Filter */}
-          <div className="flex items-center gap-1.5 min-w-[190px] flex-1 sm:flex-initial">
-            <div className="relative w-full">
-              <Layers className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
-              <select
-                value={batchFilter}
-                onChange={(e) => setBatchFilter(e.target.value)}
-                className={`w-full pl-8 pr-7 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${
-                  batchFilter
-                    ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
-                    : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
-                }`}
-              >
-                <option value="">{courseFilter ? 'All Batches in Course' : 'All Batches'}</option>
-                {availableBatches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} {b.code ? `(${b.code})` : ''}
-                  </option>
-                ))}
-              </select>
-              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
-            </div>
-          </div>
-
-          {/* 3. Subject Filter */}
-          <div className="flex items-center gap-1.5 min-w-[190px] flex-1 sm:flex-initial">
-            <div className="relative w-full">
-              <GraduationCap className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
-              <select
-                value={subjectFilter}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSubjectFilter(val);
-                  const subObj = availableSubjects.find((s) => s.id === val);
-                  setSelectedSubjectFilter(subObj?.name || '');
-                }}
-                className={`w-full pl-8 pr-7 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${
-                  subjectFilter
-                    ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
-                    : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
-                }`}
-              >
-                <option value="">{courseFilter ? 'All Subjects in Course' : 'All Subjects'}</option>
-                {availableSubjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} {s.code ? `(${s.code})` : ''}
-                  </option>
-                ))}
-              </select>
-              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
-            </div>
-          </div>
-
-          {/* 4. Status Filter */}
-          <div className="flex items-center gap-1.5 min-w-[130px] flex-1 sm:flex-initial">
-            <div className="relative w-full">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${
-                  statusFilter !== 'ALL'
-                    ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
-                    : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
-                }`}
-              >
-                <option value="ALL">All Status</option>
-                <option value="ACTIVE">Active Only</option>
-                <option value="ALUMNI">Alumni</option>
-                <option value="SUSPENDED">Suspended</option>
-                <option value="WITHDRAWN">Withdrawn</option>
-              </select>
-              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Active Filters Summary & Reset / Bulk Action Buttons */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {(courseFilter || batchFilter || subjectFilter || statusFilter !== 'ALL' || selectedSubjectFilter || search) && (
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[11px] font-medium text-neutral-500">
-                Showing <strong className="text-neutral-900">{filteredStudents.length}</strong> matching students
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setCourseFilter('');
-                  setBatchFilter('');
-                  setSubjectFilter('');
-                  setStatusFilter('ALL');
-                  setSelectedSubjectFilter('');
-                  setSearch('');
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>Reset Filters</span>
-              </button>
-            </div>
-          )}
-
-          {isSuperAdmin && filteredStudents.length > 0 && (
-            <div className="flex items-center gap-2 shrink-0 ml-auto">
-              <button
-                type="button"
-                onClick={handleSelectAllFiltered}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-neutral-200 bg-white hover:bg-[#FFF4E5] hover:border-[#FF8500]/50 text-neutral-700 hover:text-[#CC6B00] shadow-2xs transition cursor-pointer"
-                title="Select all students currently matching active filters"
-              >
-                <Check className="w-3.5 h-3.5 text-[#FF8500]" />
-                <span>Select All Filtered ({filteredStudents.length})</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* STUDENT ANALYSIS & COHORT OVERVIEW PANEL */}
-      {(showAnalysisPanel || selectedSubjectFilter) && (
-        <div className="bg-white border border-neutral-200 rounded-xl p-4 shadow-xs space-y-4 animate-in fade-in-50 duration-200">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+        {/* Notifications */}
+        {successMsg && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between text-emerald-800 text-sm">
             <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-[#FFF4E5] text-[#FF8500] flex items-center justify-center">
-                <BarChart3 className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="font-bold text-neutral-900 text-sm">Students Cohort & Subject Analysis</h3>
-                <p className="text-xs text-neutral-500">
-                  Live distribution across enrolled classes and specific subjects (Chemistry, Maths, etc.)
-                </p>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <span>{successMsg}</span>
+            </div>
+            <button onClick={() => setSuccessMsg(null)} className="text-emerald-600 hover:text-emerald-900 p-1">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+        {errorMsg && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg flex items-center justify-between text-rose-800 text-sm">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600" />
+              <span>{errorMsg}</span>
+            </div>
+            <button onClick={() => setErrorMsg(null)} className="text-rose-600 hover:text-rose-900 p-1">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Action Bar */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-1 max-w-md">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by student name, code, or 3-digit code..."
+                className="w-full pl-9 pr-4 py-2 bg-white border border-neutral-200 rounded-lg text-sm text-black placeholder-neutral-400 focus:outline-none focus:ring-1 focus:ring-[#FF8500] focus:border-[#FF8500]"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowAnalysisPanel(!showAnalysisPanel)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold rounded-lg border transition ${showAnalysisPanel || selectedSubjectFilter
+                  ? 'bg-neutral-900 text-white border-neutral-900 shadow-xs'
+                  : 'bg-white hover:bg-neutral-50 text-neutral-700 border-neutral-200'
+                }`}
+            >
+              <BarChart3 className={`w-4 h-4 ${showAnalysisPanel || selectedSubjectFilter ? 'text-[#FF8500]' : 'text-neutral-500'}`} />
+              <span>Analysis & Distribution</span>
+              {(selectedSubjectFilter || batchFilter) && (
+                <span className="w-2 h-2 rounded-full bg-[#FF8500]"></span>
+              )}
+            </button>
+
+            {isPrivileged && (
+              <>
+                <button
+                  onClick={() => {
+                    setBulkStep('UPLOAD');
+                    setCsvContent('');
+                    setCsvRawHeaders([]);
+                    setCsvRawDataRows([]);
+                    setValidationReport(null);
+                    setImportSummary(null);
+                    setShowBulkModal(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#FFF4E5] hover:bg-[#FFE8CC] text-[#CC6B00] text-sm font-semibold rounded-lg border border-[#FF8500]/30 transition shadow-2xs"
+                >
+                  <Upload className="w-4 h-4 text-[#FF8500]" />
+                  <span>Bulk Import CSV</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setManualModalError(null);
+                    setShowManualModal(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#FF8500] hover:bg-[#E67700] text-white text-sm font-semibold rounded-lg shadow-subtle transition"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>New Student</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* FILTER CONTROLS TOOLBAR: Class / Course, Batch, Status */}
+        <div className="bg-white border border-neutral-200 rounded-xl p-3 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-500 uppercase tracking-wider mr-1">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#FF8500]" />
+              <span>Filters:</span>
+            </div>
+
+            {/* 1. Class / Course Filter */}
+            <div className="flex items-center gap-1.5 min-w-[210px] flex-1 sm:flex-initial">
+              <div className="relative w-full">
+                <BookOpen className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                <select
+                  value={courseFilter}
+                  onChange={(e) => {
+                    const newCourse = e.target.value;
+                    setCourseFilter(newCourse);
+                    if (newCourse) {
+                      const courseObj = courses.find((c) => c.id === newCourse);
+                      const batchExists = courseObj?.batches.some((b) => b.id === batchFilter);
+                      if (!batchExists) setBatchFilter('');
+                      const subjectExists = courseObj?.subjects?.some((s) => s.id === subjectFilter);
+                      if (!subjectExists) {
+                        setSubjectFilter('');
+                        setSelectedSubjectFilter('');
+                      }
+                    }
+                  }}
+                  className={`w-full pl-8 pr-7 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${courseFilter
+                      ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
+                      : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
+                    }`}
+                >
+                  <option value="">All Classes / Courses</option>
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.code ? `(${c.code})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              {courseFilter && (
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-100 border border-blue-200 text-blue-900 text-xs font-semibold">
-                  <span>Class: {courses.find((c) => c.id === courseFilter)?.name || courseFilter}</span>
-                  <button
-                    type="button"
-                    onClick={() => setCourseFilter('')}
-                    className="p-0.5 hover:bg-blue-200 rounded-full cursor-pointer"
-                    title="Clear class filter"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+            {/* 2. Batch Filter */}
+            <div className="flex items-center gap-1.5 min-w-[190px] flex-1 sm:flex-initial">
+              <div className="relative w-full">
+                <Layers className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                <select
+                  value={batchFilter}
+                  onChange={(e) => setBatchFilter(e.target.value)}
+                  className={`w-full pl-8 pr-7 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${batchFilter
+                      ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
+                      : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
+                    }`}
+                >
+                  <option value="">{courseFilter ? 'All Batches in Course' : 'All Batches'}</option>
+                  {availableBatches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} {b.code ? `(${b.code})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
+              </div>
+            </div>
+
+            {/* 3. Subject Filter */}
+            <div className="flex items-center gap-1.5 min-w-[190px] flex-1 sm:flex-initial">
+              <div className="relative w-full">
+                <GraduationCap className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                <select
+                  value={subjectFilter}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSubjectFilter(val);
+                    const subObj = availableSubjects.find((s) => s.id === val);
+                    setSelectedSubjectFilter(subObj?.name || '');
+                  }}
+                  className={`w-full pl-8 pr-7 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${subjectFilter
+                      ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
+                      : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
+                    }`}
+                >
+                  <option value="">{courseFilter ? 'All Subjects in Course' : 'All Subjects'}</option>
+                  {availableSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} {s.code ? `(${s.code})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
+              </div>
+            </div>
+
+            {/* 4. Status Filter */}
+            <div className="flex items-center gap-1.5 min-w-[130px] flex-1 sm:flex-initial">
+              <div className="relative w-full">
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border transition appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#FF8500]/20 focus:border-[#FF8500] ${statusFilter !== 'ALL'
+                      ? 'bg-orange-50/70 border-[#FF8500] text-[#CC6B00] ring-1 ring-[#FF8500]/20'
+                      : 'bg-neutral-50 border-neutral-200 text-neutral-700 hover:border-neutral-300'
+                    }`}
+                >
+                  <option value="ALL">All Status</option>
+                  <option value="ACTIVE">Active Only</option>
+                  <option value="ALUMNI">Alumni</option>
+                  <option value="SUSPENDED">Suspended</option>
+                  <option value="WITHDRAWN">Withdrawn</option>
+                </select>
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400 text-[10px]">▼</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Active Filters Summary & Reset / Bulk Action Buttons */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {(courseFilter || batchFilter || subjectFilter || statusFilter !== 'ALL' || selectedSubjectFilter || search) && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] font-medium text-neutral-500">
+                  Showing <strong className="text-neutral-900">{filteredStudents.length}</strong> matching students
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCourseFilter('');
+                    setBatchFilter('');
+                    setSubjectFilter('');
+                    setStatusFilter('ALL');
+                    setSelectedSubjectFilter('');
+                    setSearch('');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Reset Filters</span>
+                </button>
+              </div>
+            )}
+
+            {isSuperAdmin && filteredStudents.length > 0 && (
+              <div className="flex items-center gap-2 shrink-0 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleSelectAllFiltered}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-neutral-200 bg-white hover:bg-[#FFF4E5] hover:border-[#FF8500]/50 text-neutral-700 hover:text-[#CC6B00] shadow-2xs transition cursor-pointer"
+                  title="Select all students currently matching active filters"
+                >
+                  <Check className="w-3.5 h-3.5 text-[#FF8500]" />
+                  <span>Select All Filtered ({filteredStudents.length})</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* STUDENT ANALYSIS & COHORT OVERVIEW PANEL */}
+        {(showAnalysisPanel || selectedSubjectFilter) && (
+          <div className="bg-white border border-neutral-200 rounded-xl p-4 shadow-xs space-y-4 animate-in fade-in-50 duration-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-[#FFF4E5] text-[#FF8500] flex items-center justify-center">
+                  <BarChart3 className="w-4 h-4" />
                 </div>
-              )}
-              {batchFilter && (
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-purple-100 border border-purple-200 text-purple-900 text-xs font-semibold">
-                  <span>Batch: {availableBatches.find((b) => b.id === batchFilter)?.name || batchFilter}</span>
-                  <button
-                    type="button"
-                    onClick={() => setBatchFilter('')}
-                    className="p-0.5 hover:bg-purple-200 rounded-full cursor-pointer"
-                    title="Clear batch filter"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+                <div>
+                  <h3 className="font-bold text-neutral-900 text-sm">Students Cohort & Subject Analysis</h3>
+                  <p className="text-xs text-neutral-500">
+                    Live distribution across enrolled classes and specific subjects (Chemistry, Maths, etc.)
+                  </p>
                 </div>
-              )}
-              {(selectedSubjectFilter || subjectFilter) && (
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100 border border-orange-200 text-orange-900 text-xs font-semibold">
-                  <span>Subject: {selectedSubjectFilter || availableSubjects.find((s) => s.id === subjectFilter)?.name || subjectFilter}</span>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {courseFilter && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-100 border border-blue-200 text-blue-900 text-xs font-semibold">
+                    <span>Class: {courses.find((c) => c.id === courseFilter)?.name || courseFilter}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCourseFilter('')}
+                      className="p-0.5 hover:bg-blue-200 rounded-full cursor-pointer"
+                      title="Clear class filter"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+                {batchFilter && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-purple-100 border border-purple-200 text-purple-900 text-xs font-semibold">
+                    <span>Batch: {availableBatches.find((b) => b.id === batchFilter)?.name || batchFilter}</span>
+                    <button
+                      type="button"
+                      onClick={() => setBatchFilter('')}
+                      className="p-0.5 hover:bg-purple-200 rounded-full cursor-pointer"
+                      title="Clear batch filter"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+                {(selectedSubjectFilter || subjectFilter) && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100 border border-orange-200 text-orange-900 text-xs font-semibold">
+                    <span>Subject: {selectedSubjectFilter || availableSubjects.find((s) => s.id === subjectFilter)?.name || subjectFilter}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSubjectFilter('');
+                        setSubjectFilter('');
+                      }}
+                      className="p-0.5 hover:bg-orange-200 rounded-full cursor-pointer"
+                      title="Clear subject filter"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl">
+                <span className="text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">Total Enrolled</span>
+                <div className="text-2xl font-bold text-black mt-0.5">{analysisStats.totalStudents}</div>
+                <span className="text-[10px] text-neutral-400">Total in directory</span>
+              </div>
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
+                <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">Active Students</span>
+                <div className="text-2xl font-bold text-emerald-800 mt-0.5">{analysisStats.activeStudents}</div>
+                <span className="text-[10px] text-emerald-600 font-medium">Currently active</span>
+              </div>
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl">
+                <span className="text-[11px] font-semibold text-blue-700 uppercase tracking-wider">Total Classes</span>
+                <div className="text-2xl font-bold text-blue-800 mt-0.5">{analysisStats.classes.length}</div>
+                <span className="text-[10px] text-blue-600 font-medium">Active courses</span>
+              </div>
+              <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl">
+                <span className="text-[11px] font-semibold text-purple-700 uppercase tracking-wider">Total Subjects</span>
+                <div className="text-2xl font-bold text-purple-800 mt-0.5">{analysisStats.subjects.length}</div>
+                <span className="text-[10px] text-purple-600 font-medium">Unique subjects</span>
+              </div>
+            </div>
+
+            {/* Subjects Breakdown (e.g. Chemistry, Maths) */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-neutral-700 uppercase tracking-wider text-[11px]">
+                  Subject Distribution (Click to filter table)
+                </span>
+                {(selectedSubjectFilter || subjectFilter) && (
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedSubjectFilter('');
                       setSubjectFilter('');
                     }}
-                    className="p-0.5 hover:bg-orange-200 rounded-full cursor-pointer"
-                    title="Clear subject filter"
+                    className="text-xs text-[#FF8500] hover:underline font-semibold cursor-pointer"
                   >
-                    <X className="w-3 h-3" />
+                    Show All Subjects
                   </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl">
-              <span className="text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">Total Enrolled</span>
-              <div className="text-2xl font-bold text-black mt-0.5">{analysisStats.totalStudents}</div>
-              <span className="text-[10px] text-neutral-400">Total in directory</span>
-            </div>
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
-              <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">Active Students</span>
-              <div className="text-2xl font-bold text-emerald-800 mt-0.5">{analysisStats.activeStudents}</div>
-              <span className="text-[10px] text-emerald-600 font-medium">Currently active</span>
-            </div>
-            <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl">
-              <span className="text-[11px] font-semibold text-blue-700 uppercase tracking-wider">Total Classes</span>
-              <div className="text-2xl font-bold text-blue-800 mt-0.5">{analysisStats.classes.length}</div>
-              <span className="text-[10px] text-blue-600 font-medium">Active courses</span>
-            </div>
-            <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl">
-              <span className="text-[11px] font-semibold text-purple-700 uppercase tracking-wider">Total Subjects</span>
-              <div className="text-2xl font-bold text-purple-800 mt-0.5">{analysisStats.subjects.length}</div>
-              <span className="text-[10px] text-purple-600 font-medium">Unique subjects</span>
-            </div>
-          </div>
-
-          {/* Subjects Breakdown (e.g. Chemistry, Maths) */}
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-neutral-700 uppercase tracking-wider text-[11px]">
-                Subject Distribution (Click to filter table)
-              </span>
-              {(selectedSubjectFilter || subjectFilter) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedSubjectFilter('');
-                    setSubjectFilter('');
-                  }}
-                  className="text-xs text-[#FF8500] hover:underline font-semibold cursor-pointer"
-                >
-                  Show All Subjects
-                </button>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {analysisStats.subjects.length === 0 ? (
-                <p className="text-xs text-neutral-400 italic">No subject-specific enrollments recorded yet.</p>
-              ) : (
-                analysisStats.subjects.map((sub) => {
-                  const isSelected =
-                    (selectedSubjectFilter && selectedSubjectFilter.toLowerCase() === sub.name.toLowerCase()) ||
-                    (subjectFilter && availableSubjects.find((s) => s.id === subjectFilter)?.name.toLowerCase() === sub.name.toLowerCase());
-                  return (
-                    <button
-                      key={sub.name}
-                      type="button"
-                      onClick={() => {
-                        if (isSelected) {
-                          setSelectedSubjectFilter('');
-                          setSubjectFilter('');
-                        } else {
-                          setSelectedSubjectFilter(sub.name);
-                          const matched = availableSubjects.find((s) => s.name.toLowerCase() === sub.name.toLowerCase());
-                          if (matched) {
-                            setSubjectFilter(matched.id);
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {analysisStats.subjects.length === 0 ? (
+                  <p className="text-xs text-neutral-400 italic">No subject-specific enrollments recorded yet.</p>
+                ) : (
+                  analysisStats.subjects.map((sub) => {
+                    const isSelected =
+                      (selectedSubjectFilter && selectedSubjectFilter.toLowerCase() === sub.name.toLowerCase()) ||
+                      (subjectFilter && availableSubjects.find((s) => s.id === subjectFilter)?.name.toLowerCase() === sub.name.toLowerCase());
+                    return (
+                      <button
+                        key={sub.name}
+                        type="button"
+                        onClick={() => {
+                          if (isSelected) {
+                            setSelectedSubjectFilter('');
+                            setSubjectFilter('');
+                          } else {
+                            setSelectedSubjectFilter(sub.name);
+                            const matched = availableSubjects.find((s) => s.name.toLowerCase() === sub.name.toLowerCase());
+                            if (matched) {
+                              setSubjectFilter(matched.id);
+                            }
                           }
-                        }
-                      }}
-                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${
-                        isSelected
-                          ? 'bg-[#FF8500] text-white border-[#FF8500] shadow-sm'
-                          : 'bg-neutral-50 hover:bg-[#FFF4E5] hover:text-[#CC6B00] hover:border-[#FF8500]/40 text-neutral-800 border-neutral-200'
-                      }`}
-                    >
-                      <span>{sub.name}</span>
-                      <span
-                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                          isSelected ? 'bg-white/20 text-white' : 'bg-neutral-200/80 text-neutral-700'
-                        }`}
+                        }}
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${isSelected
+                            ? 'bg-[#FF8500] text-white border-[#FF8500] shadow-sm'
+                            : 'bg-neutral-50 hover:bg-[#FFF4E5] hover:text-[#CC6B00] hover:border-[#FF8500]/40 text-neutral-800 border-neutral-200'
+                          }`}
                       >
-                        {sub.count}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Classes Breakdown */}
-          {analysisStats.classes.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-neutral-100">
-              <span className="font-semibold text-neutral-700 uppercase tracking-wider text-[11px] block">
-                Class / Course Distribution
-              </span>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {analysisStats.classes.map((cls) => {
-                  const isSelected = cls.id ? courseFilter === cls.id : false;
-                  return (
-                    <button
-                      key={cls.name}
-                      type="button"
-                      onClick={() => {
-                        if (cls.id) {
-                          setCourseFilter(isSelected ? '' : cls.id);
-                        }
-                      }}
-                      className={`p-2.5 rounded-lg border flex items-center justify-between text-xs transition text-left cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#FF8500] text-white border-[#FF8500] shadow-sm'
-                          : 'bg-neutral-50 hover:bg-[#FFF4E5] hover:text-[#CC6B00] hover:border-[#FF8500]/40 text-neutral-800 border-neutral-200'
-                      }`}
-                    >
-                      <span className="font-semibold truncate mr-1" title={cls.name}>
-                        {cls.name}
-                      </span>
-                      <span
-                        className={`font-bold px-2 py-0.5 rounded-md text-[11px] border shrink-0 ${
-                          isSelected
-                            ? 'bg-white/20 text-white border-transparent'
-                            : 'bg-white text-neutral-900 border-neutral-200'
-                        }`}
-                      >
-                        {cls.count}
-                      </span>
-                    </button>
-                  );
-                })}
+                        <span>{sub.name}</span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${isSelected ? 'bg-white/20 text-white' : 'bg-neutral-200/80 text-neutral-700'
+                            }`}
+                        >
+                          {sub.count}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
-          )}
-        </div>
-      )}
 
-      {/* Students Table & Native Mobile Cards */}
-      <div className="bg-white border border-neutral-200 rounded-xl overflow-hidden shadow-xs">
-        {/* Super Admin Bulk Action Banner */}
-        {isSuperAdmin && selectedStudentIds.length > 0 && (
-          <div className="bg-neutral-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 animate-in fade-in duration-150">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full bg-[#FF8500] text-black font-extrabold text-xs font-mono">
-                {selectedStudentIds.length}
-              </span>
-              <span className="text-xs font-semibold">
-                {selectedStudentIds.length} of {filteredStudents.length} student(s) selected
-              </span>
-              {selectedStudentIds.length < filteredStudents.length && (
-                <button
-                  type="button"
-                  onClick={handleSelectAllFiltered}
-                  className="text-xs text-[#FF8500] hover:underline font-semibold cursor-pointer"
-                >
-                  Select all {filteredStudents.length} matching students
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedStudentIds([])}
-                className="px-3 py-1.5 text-xs font-semibold text-neutral-300 hover:text-white rounded-lg hover:bg-neutral-800 transition cursor-pointer"
-              >
-                Clear Selection
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBulkDeleteModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg shadow-subtle transition cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete Selected ({selectedStudentIds.length})</span>
-              </button>
-            </div>
+            {/* Classes Breakdown */}
+            {analysisStats.classes.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-neutral-100">
+                <span className="font-semibold text-neutral-700 uppercase tracking-wider text-[11px] block">
+                  Class / Course Distribution
+                </span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {analysisStats.classes.map((cls) => {
+                    const isSelected = cls.id ? courseFilter === cls.id : false;
+                    return (
+                      <button
+                        key={cls.name}
+                        type="button"
+                        onClick={() => {
+                          if (cls.id) {
+                            setCourseFilter(isSelected ? '' : cls.id);
+                          }
+                        }}
+                        className={`p-2.5 rounded-lg border flex items-center justify-between text-xs transition text-left cursor-pointer ${isSelected
+                            ? 'bg-[#FF8500] text-white border-[#FF8500] shadow-sm'
+                            : 'bg-neutral-50 hover:bg-[#FFF4E5] hover:text-[#CC6B00] hover:border-[#FF8500]/40 text-neutral-800 border-neutral-200'
+                          }`}
+                      >
+                        <span className="font-semibold truncate mr-1" title={cls.name}>
+                          {cls.name}
+                        </span>
+                        <span
+                          className={`font-bold px-2 py-0.5 rounded-md text-[11px] border shrink-0 ${isSelected
+                              ? 'bg-white/20 text-white border-transparent'
+                              : 'bg-white text-neutral-900 border-neutral-200'
+                            }`}
+                        >
+                          {cls.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Top Table Control Bar with Instant 100 Listing */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-neutral-50/90 border-b border-neutral-200">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-xs text-neutral-900 bg-white px-3 py-1 rounded-lg border border-neutral-200 shadow-2xs">
-              {totalCount || filteredStudents.length} Students Total
-            </span>
-            {pageSize === 100 && (
-              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-2xs">
-                <Zap className="w-3 h-3 text-emerald-600" />
-                100 Students Listed
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2.5 flex-wrap">
-            {/* Instant List 100 Button */}
-            <button
-              type="button"
-              onClick={() => {
-                setPageSize(100);
-                setCurrentPage(1);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer ${
-                pageSize === 100
-                  ? 'bg-[#FF8500] text-white ring-2 ring-[#FF8500]/30 shadow-subtle'
-                  : 'bg-[#FFF4E5] text-[#CC6B00] border border-[#FF8500]/40 hover:bg-[#FFE8CC]'
-              }`}
-              title="Instantly display 100 students on one page"
-            >
-              <Zap className="w-3.5 h-3.5" />
-              <span>Instantly List 100</span>
-            </button>
-
-            {/* Page Size Selection Pills */}
-            <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-neutral-200">
-              <span className="text-[10px] font-semibold text-neutral-400 px-1.5">Page Size:</span>
-              {[25, 50, 100, 200].map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => {
-                    setPageSize(size);
-                    setCurrentPage(1);
-                  }}
-                  className={`px-2.5 py-1 rounded text-xs font-bold transition cursor-pointer ${
-                    pageSize === size
-                      ? 'bg-neutral-900 text-white shadow-xs'
-                      : 'text-neutral-600 hover:bg-neutral-100'
-                  }`}
-                >
-                  {size}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Mobile Native Card View (< 768px) */}
-        <div className="md:hidden divide-y divide-neutral-100">
-          {loading ? (
-            <div className="py-12 text-center text-neutral-400">
-              <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-[#FF8500]" />
-              <p className="text-xs">Loading students...</p>
-            </div>
-          ) : filteredStudents.length === 0 ? (
-            <div className="py-12 text-center text-neutral-400">
-              <Users className="w-8 h-8 mx-auto mb-2 text-neutral-300" />
-              <p className="text-xs font-medium text-neutral-600">
-                {isPrivileged
-                  ? 'No students found matching filters.'
-                  : 'No students assigned to your classes. You will see students once you are assigned to a course or batch.'}
-              </p>
-            </div>
-          ) : (
-            filteredStudents.map((s, idx) => (
-              <div key={s.id} className={`p-4 space-y-2.5 hover:bg-neutral-50/50 transition ${selectedStudentIds.includes(s.id) ? 'bg-orange-50/40' : ''}`}>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2.5">
-                    {isSuperAdmin && (
-                      <input
-                        type="checkbox"
-                        checked={selectedStudentIds.includes(s.id)}
-                        onChange={() => handleToggleSelectStudent(s.id)}
-                        className="w-4 h-4 rounded border-neutral-300 text-[#FF8500] focus:ring-[#FF8500] cursor-pointer mt-1 shrink-0"
-                      />
-                    )}
-                    <span className="w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 text-neutral-600 font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
-                      #{(currentPage - 1) * pageSize + idx + 1}
-                    </span>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => openManageEnrollments(s)}
-                        className="font-bold text-black text-sm text-left hover:text-[#FF8500] transition cursor-pointer block"
-                        title="View single student details & enrollments"
-                      >
-                        {s.fullName}
-                      </button>
-                      <div className="flex items-center gap-2 mt-0.5 text-xs text-neutral-500 font-mono">
-                        <span>{s.studentCode}</span>
-                        <span>•</span>
-                        <span>Adm: {s.admissionNumber}</span>
-                      </div>
-                      {s.schoolName && (
-                        <div className="text-[11px] text-neutral-500 font-medium truncate mt-0.5 flex items-center gap-1">
-                          <GraduationCap className="w-3 h-3 text-[#FF8500] shrink-0" />
-                          <span>{s.schoolName}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 3-Digit Attendance Code Badge */}
-                  {s.attendanceCode ? (
-                    <span className="font-mono font-extrabold text-xs px-2.5 py-1 rounded-lg bg-[#FFF4E5] text-[#CC6B00] border border-[#FF8500]/40 flex items-center gap-1 shadow-2xs">
-                      <QrCode className="w-3 h-3 text-[#FF8500]" />
-                      #{s.attendanceCode}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] text-neutral-400 bg-neutral-100 px-1.5 py-0.5 rounded font-mono">
-                      No code
-                    </span>
-                  )}
-                </div>
-
-                {/* Class & Cohorts */}
-                <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                  {s.enrollments && s.enrollments.length > 0 ? (
-                    s.enrollments.map((e) => (
-                      <span key={e.id} className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-800 text-[11px] font-medium border border-neutral-200">
-                        {e.className} {e.subjectName ? `(${e.subjectName})` : ''} • {e.batchName}
-                      </span>
-                    ))
-                  ) : s.currentBatch ? (
-                    <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 text-[11px]">
-                      {s.currentBatch.class?.name || 'Class'} • {s.currentBatch.name}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-neutral-400 italic">No class assigned</span>
-                  )}
-                </div>
-
-                {/* Guardian Phone if available */}
-                {s.guardians && s.guardians.length > 0 && (
-                  <div className="flex items-center justify-between text-xs text-neutral-600 pt-1 border-t border-neutral-100">
-                    <span className="font-medium text-neutral-700 truncate max-w-[180px]">
-                      {s.guardians[0].fullName} ({s.guardians[0].relationship})
-                    </span>
-                    <a
-                      href={`tel:${s.guardians[0].phone}`}
-                      className="inline-flex items-center gap-1 text-[#FF8500] font-semibold text-[11px] py-0.5 px-2 rounded bg-[#FFF4E5]/60 border border-[#FF8500]/20"
-                    >
-                      <Phone className="w-3 h-3" />
-                      <span>{s.guardians[0].phone}</span>
-                    </a>
-                  </div>
-                )}
-
-                {/* Status & Actions Footer */}
-                <div className="flex items-center justify-between pt-2 border-t border-neutral-100">
-                  <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                      s.status === 'ACTIVE'
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
-                    }`}
+        {/* Students Table & Native Mobile Cards */}
+        <div className="bg-white border border-neutral-200 rounded-xl overflow-hidden shadow-xs">
+          {/* Super Admin Bulk Action Banner */}
+          {isSuperAdmin && selectedStudentIds.length > 0 && (
+            <div className="bg-neutral-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 animate-in fade-in duration-150">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full bg-[#FF8500] text-black font-extrabold text-xs font-mono">
+                  {selectedStudentIds.length}
+                </span>
+                <span className="text-xs font-semibold">
+                  {selectedStudentIds.length} of {filteredStudents.length} student(s) selected
+                </span>
+                {selectedStudentIds.length < filteredStudents.length && (
+                  <button
+                    type="button"
+                    onClick={handleSelectAllFiltered}
+                    className="text-xs text-[#FF8500] hover:underline font-semibold cursor-pointer"
                   >
-                    <span className={`w-1.5 h-1.5 rounded-full ${s.status === 'ACTIVE' ? 'bg-emerald-500' : 'bg-neutral-400'}`} />
-                    {s.status}
-                  </span>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => openManageEnrollments(s)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FFF4E5] hover:bg-[#FFE8CC] text-[#CC6B00] border border-[#FF8500]/30 rounded-lg text-xs font-bold transition"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>View</span>
-                    </button>
-                    {isPrivileged && (
-                      <button
-                        onClick={() => setStudentToDelete(s)}
-                        className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                        title={`Delete ${s.fullName}`}
-                      >
-                        <Trash2 className="w-4 h-4 text-rose-500" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Desktop Table View (>= 768px): Name, 3-Digit Code, Class, Status, Action */}
-        <div className="overflow-x-auto hidden md:block">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="bg-neutral-50/80 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
-                {isSuperAdmin && (
-                  <th className="py-3.5 px-3 text-center w-10">
-                    <input
-                      type="checkbox"
-                      checked={
-                        filteredStudents.length > 0 &&
-                        filteredStudents.every((s) => selectedStudentIds.includes(s.id))
-                      }
-                      onChange={handleToggleSelectAll}
-                      className="w-4 h-4 rounded border-neutral-300 text-[#FF8500] focus:ring-[#FF8500] cursor-pointer"
-                      title="Select / Deselect all filtered students"
-                    />
-                  </th>
+                    Select all {filteredStudents.length} matching students
+                  </button>
                 )}
-                <th className="py-3.5 px-3 text-center w-12 font-mono">#</th>
-                <th className="py-3.5 px-4 font-bold text-neutral-800">Name</th>
-                <th className="py-3.5 px-4 text-center font-bold text-neutral-800">3-Digit Code</th>
-                <th className="py-3.5 px-4 font-bold text-neutral-800">Class</th>
-                <th className="py-3.5 px-4 text-center font-bold text-neutral-800">Status</th>
-                <th className="py-3.5 px-4 text-right font-bold text-neutral-800">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={isSuperAdmin ? 7 : 6} className="py-12 text-center text-neutral-400">
-                    <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-[#FF8500]" />
-                    Loading student directory...
-                  </td>
-                </tr>
-              ) : filteredStudents.length === 0 ? (
-                <tr>
-                  <td colSpan={isSuperAdmin ? 7 : 6} className="py-12 text-center text-neutral-400">
-                    <Users className="w-8 h-8 mx-auto mb-2 text-neutral-300" />
-                    <p className="text-xs font-medium text-neutral-600">
-                      {isPrivileged
-                        ? 'No students found matching current filters.'
-                        : 'No students assigned to your classes. You will see students once you are assigned to a course or batch.'}
-                    </p>
-                  </td>
-                </tr>
-              ) : (
-                filteredStudents.map((s, idx) => (
-                  <tr key={s.id} className={`hover:bg-neutral-50/70 transition ${selectedStudentIds.includes(s.id) ? 'bg-orange-50/40' : ''}`}>
-                    {isSuperAdmin && (
-                      <td className="py-3 px-3 text-center">
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedStudentIds([])}
+                  className="px-3 py-1.5 text-xs font-semibold text-neutral-300 hover:text-white rounded-lg hover:bg-neutral-800 transition cursor-pointer"
+                >
+                  Clear Selection
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkDeleteModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg shadow-subtle transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Selected ({selectedStudentIds.length})</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Top Table Control Bar with Instant 100 Listing */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-neutral-50/90 border-b border-neutral-200">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-xs text-neutral-900 bg-white px-3 py-1 rounded-lg border border-neutral-200 shadow-2xs">
+                {totalCount || filteredStudents.length} Students Total
+              </span>
+              {pageSize === 100 && (
+                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-2xs">
+                  <Zap className="w-3 h-3 text-emerald-600" />
+                  100 Students Listed
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5 flex-wrap">
+              {/* Instant List 100 Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  setPageSize(100);
+                  setCurrentPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer ${pageSize === 100
+                    ? 'bg-[#FF8500] text-white ring-2 ring-[#FF8500]/30 shadow-subtle'
+                    : 'bg-[#FFF4E5] text-[#CC6B00] border border-[#FF8500]/40 hover:bg-[#FFE8CC]'
+                  }`}
+                title="Instantly display 100 students on one page"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>Instantly List 100</span>
+              </button>
+
+              {/* Page Size Selection Pills */}
+              <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-neutral-200">
+                <span className="text-[10px] font-semibold text-neutral-400 px-1.5">Page Size:</span>
+                {[25, 50, 100, 200].map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => {
+                      setPageSize(size);
+                      setCurrentPage(1);
+                    }}
+                    className={`px-2.5 py-1 rounded text-xs font-bold transition cursor-pointer ${pageSize === size
+                        ? 'bg-neutral-900 text-white shadow-xs'
+                        : 'text-neutral-600 hover:bg-neutral-100'
+                      }`}
+                  >
+                    {size}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Mobile Native Card View (< 768px) */}
+          <div className="md:hidden divide-y divide-neutral-100">
+            {loading ? (
+              <div className="py-12 text-center text-neutral-400">
+                <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-[#FF8500]" />
+                <p className="text-xs">Loading students...</p>
+              </div>
+            ) : filteredStudents.length === 0 ? (
+              <div className="py-12 text-center text-neutral-400">
+                <Users className="w-8 h-8 mx-auto mb-2 text-neutral-300" />
+                <p className="text-xs font-medium text-neutral-600">
+                  {isPrivileged
+                    ? 'No students found matching filters.'
+                    : 'No students assigned to your classes. You will see students once you are assigned to a course or batch.'}
+                </p>
+              </div>
+            ) : (
+              filteredStudents.map((s, idx) => (
+                <div key={s.id} className={`p-4 space-y-2.5 hover:bg-neutral-50/50 transition ${selectedStudentIds.includes(s.id) ? 'bg-orange-50/40' : ''}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      {isSuperAdmin && (
                         <input
                           type="checkbox"
                           checked={selectedStudentIds.includes(s.id)}
                           onChange={() => handleToggleSelectStudent(s.id)}
-                          className="w-4 h-4 rounded border-neutral-300 text-[#FF8500] focus:ring-[#FF8500] cursor-pointer"
+                          className="w-4 h-4 rounded border-neutral-300 text-[#FF8500] focus:ring-[#FF8500] cursor-pointer mt-1 shrink-0"
                         />
-                      </td>
-                    )}
-                    {/* Index */}
-                    <td className="py-3 px-3 text-center font-mono text-xs text-neutral-400 font-semibold">
-                      {(currentPage - 1) * pageSize + idx + 1}
-                    </td>
-
-                    {/* Column 1: Name */}
-                    <td className="py-3 px-4">
-                      <button
-                        type="button"
-                        onClick={() => openManageEnrollments(s)}
-                        className="text-left group cursor-pointer block"
-                        title="View student profile & enrollments"
-                      >
-                        <div className="font-bold text-neutral-900 group-hover:text-[#FF8500] transition text-sm">
+                      )}
+                      <span className="w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 text-neutral-600 font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        #{(currentPage - 1) * pageSize + idx + 1}
+                      </span>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => openManageEnrollments(s)}
+                          className="font-bold text-black text-sm text-left hover:text-[#FF8500] transition cursor-pointer block"
+                          title="View single student details & enrollments"
+                        >
                           {s.fullName}
-                        </div>
-                        <div className="text-xs text-neutral-500 flex items-center gap-1.5 mt-0.5 flex-wrap font-mono">
-                          <span className="font-semibold text-neutral-700">{s.studentCode}</span>
+                        </button>
+                        <div className="flex items-center gap-2 mt-0.5 text-xs text-neutral-500 font-mono">
+                          <span>{s.studentCode}</span>
                           <span>•</span>
                           <span>Adm: {s.admissionNumber}</span>
-                          <span>•</span>
-                          <span className="capitalize font-sans text-neutral-400">{s.gender.toLowerCase()}</span>
                         </div>
                         {s.schoolName && (
-                          <div className="text-[11px] text-neutral-500 font-medium truncate max-w-[280px] flex items-center gap-1 mt-0.5" title={s.schoolName}>
+                          <div className="text-[11px] text-neutral-500 font-medium truncate mt-0.5 flex items-center gap-1">
                             <GraduationCap className="w-3 h-3 text-[#FF8500] shrink-0" />
                             <span>{s.schoolName}</span>
                           </div>
                         )}
-                        {s.guardians && s.guardians.length > 0 && (
-                          <div className="text-[11px] text-neutral-400 flex items-center gap-1 mt-0.5 truncate max-w-[280px]">
-                            <Phone className="w-3 h-3 text-neutral-400 shrink-0" />
-                            <span>{s.guardians[0].fullName} ({s.guardians[0].relationship}): {s.guardians[0].phone}</span>
-                          </div>
-                        )}
-                      </button>
-                    </td>
-
-                    {/* Column 2: 3-Digit Code */}
-                    <td className="py-3 px-4 text-center">
-                      <div className="flex justify-center">
-                        {s.attendanceCode ? (
-                          <span
-                            className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FFF4E5] border border-[#FF8500]/60 text-[#CC6B00] font-mono font-extrabold text-sm tracking-wider rounded-lg shadow-2xs"
-                            title="Assigned 3-Digit Attendance Code (100–999)"
-                          >
-                            <QrCode className="w-3.5 h-3.5 text-[#FF8500]" />
-                            <span>#{s.attendanceCode}</span>
-                          </span>
-                        ) : (
-                          <span className="text-xs text-neutral-400 bg-neutral-100 px-2 py-0.5 rounded font-mono">
-                            ---
-                          </span>
-                        )}
                       </div>
-                    </td>
+                    </div>
 
-                    {/* Column 3: Class */}
-                    <td className="py-3 px-4">
-                      {s.enrollments && s.enrollments.length > 0 ? (
-                        <div className="space-y-1">
-                          {s.enrollments.map((en) => (
-                            <div key={en.id} className="flex items-center gap-1.5 text-xs flex-wrap">
-                              <span className="font-bold text-neutral-900 bg-neutral-100 px-2 py-0.5 rounded border border-neutral-200">
-                                {en.className}
-                              </span>
-                              {en.subjectName && (
-                                <span className="font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200 text-[11px]">
-                                  {en.subjectName}
-                                </span>
-                              )}
-                              <span className="text-[#FF8500] font-semibold text-xs">
-                                {en.batchName}
-                              </span>
-                            </div>
-                          ))}
-                          {s.enrollments.length > 1 && (
-                            <div className="pt-0.5">
-                              <span className="inline-block text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-full">
-                                {s.enrollments.length} Course Enrollments
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      ) : s.currentBatch ? (
-                        <div>
-                          <div className="font-semibold text-neutral-900 text-xs flex items-center gap-1.5">
-                            <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-200 text-neutral-800 font-bold rounded">
-                              {s.currentBatch.class?.name || 'Course'}
-                            </span>
-                            <span className="text-xs text-[#FF8500] font-medium">
-                              {s.currentBatch.name}
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-neutral-400 italic">No class assigned</span>
-                      )}
-                    </td>
+                    {/* 3-Digit Attendance Code Badge */}
+                    {s.attendanceCode ? (
+                      <span className="font-mono font-extrabold text-xs px-2.5 py-1 rounded-lg bg-[#FFF4E5] text-[#CC6B00] border border-[#FF8500]/40 flex items-center gap-1 shadow-2xs">
+                        <QrCode className="w-3 h-3 text-[#FF8500]" />
+                        #{s.attendanceCode}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-neutral-400 bg-neutral-100 px-1.5 py-0.5 rounded font-mono">
+                        No code
+                      </span>
+                    )}
+                  </div>
 
-                    {/* Column 4: Status */}
-                    <td className="py-3 px-4 text-center">
-                      <div className="flex justify-center">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                            s.status === 'ACTIVE'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
-                          }`}
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full ${s.status === 'ACTIVE' ? 'bg-emerald-500' : 'bg-neutral-400'}`} />
-                          {s.status}
+                  {/* Class & Cohorts */}
+                  <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                    {s.enrollments && s.enrollments.length > 0 ? (
+                      s.enrollments.map((e) => (
+                        <span key={e.id} className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-800 text-[11px] font-medium border border-neutral-200">
+                          {e.className} {e.subjectName ? `(${e.subjectName})` : ''} • {e.batchName}
                         </span>
-                      </div>
-                    </td>
+                      ))
+                    ) : s.currentBatch ? (
+                      <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 text-[11px]">
+                        {s.currentBatch.class?.name || 'Class'} • {s.currentBatch.name}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-neutral-400 italic">No class assigned</span>
+                    )}
+                  </div>
 
-                    {/* Column 5: Action */}
-                    <td className="py-3 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                  {/* Guardian Phone if available */}
+                  {s.guardians && s.guardians.length > 0 && (
+                    <div className="flex items-center justify-between text-xs text-neutral-600 pt-1 border-t border-neutral-100">
+                      <span className="font-medium text-neutral-700 truncate max-w-[180px]">
+                        {s.guardians[0].fullName} ({s.guardians[0].relationship})
+                      </span>
+                      <a
+                        href={`tel:${s.guardians[0].phone}`}
+                        className="inline-flex items-center gap-1 text-[#FF8500] font-semibold text-[11px] py-0.5 px-2 rounded bg-[#FFF4E5]/60 border border-[#FF8500]/20"
+                      >
+                        <Phone className="w-3 h-3" />
+                        <span>{s.guardians[0].phone}</span>
+                      </a>
+                    </div>
+                  )}
+
+                  {/* Status & Actions Footer */}
+                  <div className="flex items-center justify-between pt-2 border-t border-neutral-100">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${s.status === 'ACTIVE'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
+                        }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${s.status === 'ACTIVE' ? 'bg-emerald-500' : 'bg-neutral-400'}`} />
+                      {s.status}
+                    </span>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => openManageEnrollments(s)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FFF4E5] hover:bg-[#FFE8CC] text-[#CC6B00] border border-[#FF8500]/30 rounded-lg text-xs font-bold transition"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>View</span>
+                      </button>
+                      {isPrivileged && (
+                        <button
+                          onClick={() => setStudentToDelete(s)}
+                          className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                          title={`Delete ${s.fullName}`}
+                        >
+                          <Trash2 className="w-4 h-4 text-rose-500" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Table View (>= 768px): Name, 3-Digit Code, Class, Status, Action */}
+          <div className="overflow-x-auto hidden md:block">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="bg-neutral-50/80 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
+                  {isSuperAdmin && (
+                    <th className="py-3.5 px-3 text-center w-10">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filteredStudents.length > 0 &&
+                          filteredStudents.every((s) => selectedStudentIds.includes(s.id))
+                        }
+                        onChange={handleToggleSelectAll}
+                        className="w-4 h-4 rounded border-neutral-300 text-[#FF8500] focus:ring-[#FF8500] cursor-pointer"
+                        title="Select / Deselect all filtered students"
+                      />
+                    </th>
+                  )}
+                  <th className="py-3.5 px-3 text-center w-12 font-mono">#</th>
+                  <th className="py-3.5 px-4 font-bold text-neutral-800">Name</th>
+                  <th className="py-3.5 px-4 text-center font-bold text-neutral-800">3-Digit Code</th>
+                  <th className="py-3.5 px-4 font-bold text-neutral-800">Class</th>
+                  <th className="py-3.5 px-4 text-center font-bold text-neutral-800">Status</th>
+                  <th className="py-3.5 px-4 text-right font-bold text-neutral-800">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100">
+                {loading ? (
+                  <tr>
+                    <td colSpan={isSuperAdmin ? 7 : 6} className="py-12 text-center text-neutral-400">
+                      <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-[#FF8500]" />
+                      Loading student directory...
+                    </td>
+                  </tr>
+                ) : filteredStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={isSuperAdmin ? 7 : 6} className="py-12 text-center text-neutral-400">
+                      <Users className="w-8 h-8 mx-auto mb-2 text-neutral-300" />
+                      <p className="text-xs font-medium text-neutral-600">
+                        {isPrivileged
+                          ? 'No students found matching current filters.'
+                          : 'No students assigned to your classes. You will see students once you are assigned to a course or batch.'}
+                      </p>
+                    </td>
+                  </tr>
+                ) : (
+                  filteredStudents.map((s, idx) => (
+                    <tr key={s.id} className={`hover:bg-neutral-50/70 transition ${selectedStudentIds.includes(s.id) ? 'bg-orange-50/40' : ''}`}>
+                      {isSuperAdmin && (
+                        <td className="py-3 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={selectedStudentIds.includes(s.id)}
+                            onChange={() => handleToggleSelectStudent(s.id)}
+                            className="w-4 h-4 rounded border-neutral-300 text-[#FF8500] focus:ring-[#FF8500] cursor-pointer"
+                          />
+                        </td>
+                      )}
+                      {/* Index */}
+                      <td className="py-3 px-3 text-center font-mono text-xs text-neutral-400 font-semibold">
+                        {(currentPage - 1) * pageSize + idx + 1}
+                      </td>
+
+                      {/* Column 1: Name */}
+                      <td className="py-3 px-4">
                         <button
                           type="button"
                           onClick={() => openManageEnrollments(s)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#FFF4E5] hover:bg-[#FFE8CC] text-[#CC6B00] border border-[#FF8500]/30 rounded-lg text-xs font-bold shadow-2xs transition cursor-pointer"
-                          title="View student profile & manage enrollments"
+                          className="text-left group cursor-pointer block"
+                          title="View student profile & enrollments"
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>View</span>
+                          <div className="font-bold text-neutral-900 group-hover:text-[#FF8500] transition text-sm">
+                            {s.fullName}
+                          </div>
+                          <div className="text-xs text-neutral-500 flex items-center gap-1.5 mt-0.5 flex-wrap font-mono">
+                            <span className="font-semibold text-neutral-700">{s.studentCode}</span>
+                            <span>•</span>
+                            <span>Adm: {s.admissionNumber}</span>
+                            <span>•</span>
+                            <span className="capitalize font-sans text-neutral-400">{s.gender.toLowerCase()}</span>
+                          </div>
+                          {s.schoolName && (
+                            <div className="text-[11px] text-neutral-500 font-medium truncate max-w-[280px] flex items-center gap-1 mt-0.5" title={s.schoolName}>
+                              <GraduationCap className="w-3 h-3 text-[#FF8500] shrink-0" />
+                              <span>{s.schoolName}</span>
+                            </div>
+                          )}
+                          {s.guardians && s.guardians.length > 0 && (
+                            <div className="text-[11px] text-neutral-400 flex items-center gap-1 mt-0.5 truncate max-w-[280px]">
+                              <Phone className="w-3 h-3 text-neutral-400 shrink-0" />
+                              <span>{s.guardians[0].fullName} ({s.guardians[0].relationship}): {s.guardians[0].phone}</span>
+                            </div>
+                          )}
                         </button>
-                        {isPrivileged && (
+                      </td>
+
+                      {/* Column 2: 3-Digit Code */}
+                      <td className="py-3 px-4 text-center">
+                        <div className="flex justify-center">
+                          {s.attendanceCode ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FFF4E5] border border-[#FF8500]/60 text-[#CC6B00] font-mono font-extrabold text-sm tracking-wider rounded-lg shadow-2xs"
+                              title="Assigned 3-Digit Attendance Code (100–999)"
+                            >
+                              <QrCode className="w-3.5 h-3.5 text-[#FF8500]" />
+                              <span>#{s.attendanceCode}</span>
+                            </span>
+                          ) : (
+                            <span className="text-xs text-neutral-400 bg-neutral-100 px-2 py-0.5 rounded font-mono">
+                              ---
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Column 3: Class */}
+                      <td className="py-3 px-4">
+                        {s.enrollments && s.enrollments.length > 0 ? (
+                          <div className="space-y-1">
+                            {s.enrollments.map((en) => (
+                              <div key={en.id} className="flex items-center gap-1.5 text-xs flex-wrap">
+                                <span className="font-bold text-neutral-900 bg-neutral-100 px-2 py-0.5 rounded border border-neutral-200">
+                                  {en.className}
+                                </span>
+                                {en.subjectName && (
+                                  <span className="font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200 text-[11px]">
+                                    {en.subjectName}
+                                  </span>
+                                )}
+                                <span className="text-[#FF8500] font-semibold text-xs">
+                                  {en.batchName}
+                                </span>
+                              </div>
+                            ))}
+                            {s.enrollments.length > 1 && (
+                              <div className="pt-0.5">
+                                <span className="inline-block text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-full">
+                                  {s.enrollments.length} Course Enrollments
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        ) : s.currentBatch ? (
+                          <div>
+                            <div className="font-semibold text-neutral-900 text-xs flex items-center gap-1.5">
+                              <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-200 text-neutral-800 font-bold rounded">
+                                {s.currentBatch.class?.name || 'Course'}
+                              </span>
+                              <span className="text-xs text-[#FF8500] font-medium">
+                                {s.currentBatch.name}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-neutral-400 italic">No class assigned</span>
+                        )}
+                      </td>
+
+                      {/* Column 4: Status */}
+                      <td className="py-3 px-4 text-center">
+                        <div className="flex justify-center">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold ${s.status === 'ACTIVE'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
+                              }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${s.status === 'ACTIVE' ? 'bg-emerald-500' : 'bg-neutral-400'}`} />
+                            {s.status}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Column 5: Action */}
+                      <td className="py-3 px-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setStudentToDelete(s)}
-                            className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-transparent hover:border-rose-200 transition cursor-pointer"
-                            title={`Delete student ${s.fullName}`}
+                            onClick={() => openManageEnrollments(s)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#FFF4E5] hover:bg-[#FFE8CC] text-[#CC6B00] border border-[#FF8500]/30 rounded-lg text-xs font-bold shadow-2xs transition cursor-pointer"
+                            title="View student profile & manage enrollments"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View</span>
                           </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                          {isPrivileged && (
+                            <button
+                              type="button"
+                              onClick={() => setStudentToDelete(s)}
+                              className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-transparent hover:border-rose-200 transition cursor-pointer"
+                              title={`Delete student ${s.fullName}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
 
-        {/* Bottom Button Pagination Toolbar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-neutral-50/90 border-t border-neutral-200 text-xs">
-          <div className="flex items-center gap-2 text-neutral-600 font-medium">
-            <span>
-              Showing <strong className="text-black font-mono">{filteredStudents.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}</strong> to{' '}
-              <strong className="text-black font-mono">{(currentPage - 1) * pageSize + filteredStudents.length}</strong> of{' '}
-              <strong className="text-black font-mono">{totalCount || filteredStudents.length}</strong> students
-            </span>
-            {pageSize === 100 && (
-              <span className="px-2 py-0.5 rounded-full bg-orange-100 text-[#CC6B00] font-bold text-[10px]">
-                100 / page
+          {/* Bottom Button Pagination Toolbar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-neutral-50/90 border-t border-neutral-200 text-xs">
+            <div className="flex items-center gap-2 text-neutral-600 font-medium">
+              <span>
+                Showing <strong className="text-black font-mono">{filteredStudents.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}</strong> to{' '}
+                <strong className="text-black font-mono">{(currentPage - 1) * pageSize + filteredStudents.length}</strong> of{' '}
+                <strong className="text-black font-mono">{totalCount || filteredStudents.length}</strong> students
               </span>
-            )}
-          </div>
+              {pageSize === 100 && (
+                <span className="px-2 py-0.5 rounded-full bg-orange-100 text-[#CC6B00] font-bold text-[10px]">
+                  100 / page
+                </span>
+              )}
+            </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              disabled={currentPage <= 1 || loading}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-bold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Prev</span>
-            </button>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                disabled={currentPage <= 1 || loading}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-bold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Prev</span>
+              </button>
 
-            {/* Dynamic Page Buttons */}
-            {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-              let pageNum = i + 1;
-              if (totalPages > 5 && currentPage > 3) {
-                pageNum = Math.min(totalPages - 4 + i, Math.max(1, currentPage - 2 + i));
-              }
-              return (
-                <button
-                  key={pageNum}
-                  type="button"
-                  onClick={() => setCurrentPage(pageNum)}
-                  className={`w-8 h-8 rounded-lg font-bold text-xs transition cursor-pointer ${
-                    currentPage === pageNum
-                      ? 'bg-[#FF8500] text-white shadow-xs'
-                      : 'bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-100'
-                  }`}
-                >
-                  {pageNum}
-                </button>
-              );
-            })}
+              {/* Dynamic Page Buttons */}
+              {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
+                let pageNum = i + 1;
+                if (totalPages > 5 && currentPage > 3) {
+                  pageNum = Math.min(totalPages - 4 + i, Math.max(1, currentPage - 2 + i));
+                }
+                return (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setCurrentPage(pageNum)}
+                    className={`w-8 h-8 rounded-lg font-bold text-xs transition cursor-pointer ${currentPage === pageNum
+                        ? 'bg-[#FF8500] text-white shadow-xs'
+                        : 'bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                  >
+                    {pageNum}
+                  </button>
+                );
+              })}
 
-            {totalPages > 5 && currentPage < totalPages - 2 && (
-              <span className="px-1 text-neutral-400 font-bold">...</span>
-            )}
+              {totalPages > 5 && currentPage < totalPages - 2 && (
+                <span className="px-1 text-neutral-400 font-bold">...</span>
+              )}
 
-            <button
-              type="button"
-              disabled={currentPage >= totalPages || loading}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-bold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
-            >
-              <span>Next</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages || loading}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white font-bold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
-      </div>
       </ResponsivePageContainer>
 
       {/* CODE GENERATION SUCCESS MODAL */}
@@ -3152,11 +3251,10 @@ export default function StudentsPage() {
                     >
                       <div className="flex items-center gap-2 min-w-[105px]">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                            idx === 0
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${idx === 0
                               ? 'bg-[#FFF4E5] text-[#CC6B00] border border-[#FF8500]/30'
                               : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
-                          }`}
+                            }`}
                         >
                           {idx === 0 ? 'Primary' : `#${idx + 1} Contact`}
                         </span>
@@ -4181,33 +4279,30 @@ export default function StudentsPage() {
                     <button
                       type="button"
                       onClick={() => setBulkFilterTab('ALL')}
-                      className={`px-3 py-1.5 font-medium rounded-lg transition cursor-pointer ${
-                        bulkFilterTab === 'ALL'
+                      className={`px-3 py-1.5 font-medium rounded-lg transition cursor-pointer ${bulkFilterTab === 'ALL'
                           ? 'bg-neutral-900 text-white'
                           : 'text-neutral-600 hover:bg-neutral-100'
-                      }`}
+                        }`}
                     >
                       All Rows ({validationReport.totalRows})
                     </button>
                     <button
                       type="button"
                       onClick={() => setBulkFilterTab('INVALID')}
-                      className={`px-3 py-1.5 font-medium rounded-lg transition cursor-pointer ${
-                        bulkFilterTab === 'INVALID'
+                      className={`px-3 py-1.5 font-medium rounded-lg transition cursor-pointer ${bulkFilterTab === 'INVALID'
                           ? 'bg-rose-700 text-white'
                           : 'text-rose-700 hover:bg-rose-50'
-                      }`}
+                        }`}
                     >
                       Action Required ({validationReport.invalidCount})
                     </button>
                     <button
                       type="button"
                       onClick={() => setBulkFilterTab('VALID')}
-                      className={`px-3 py-1.5 font-medium rounded-lg transition cursor-pointer ${
-                        bulkFilterTab === 'VALID'
+                      className={`px-3 py-1.5 font-medium rounded-lg transition cursor-pointer ${bulkFilterTab === 'VALID'
                           ? 'bg-emerald-700 text-white'
                           : 'text-emerald-700 hover:bg-emerald-50'
-                      }`}
+                        }`}
                     >
                       Ready ({validationReport.validCount})
                     </button>
@@ -4264,11 +4359,10 @@ export default function StudentsPage() {
                                   <select
                                     value={vr.data.gender || ''}
                                     onChange={(e) => handleUpdateRowField(vr.rowIndex, 'gender', e.target.value)}
-                                    className={`px-1.5 py-0.5 text-[11px] rounded border ${
-                                      vr.data.gender
+                                    className={`px-1.5 py-0.5 text-[11px] rounded border ${vr.data.gender
                                         ? 'bg-neutral-50 border-neutral-300 text-neutral-800'
                                         : 'bg-rose-100 border-rose-300 text-rose-800 font-semibold'
-                                    }`}
+                                      }`}
                                   >
                                     <option value="">Select Gender</option>
                                     <option value="MALE">MALE</option>
@@ -4492,15 +4586,14 @@ export default function StudentsPage() {
                         {selectedStudentForEnrollments.fullName}
                       </h2>
                       <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          selectedStudentForEnrollments.status === 'ACTIVE'
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${selectedStudentForEnrollments.status === 'ACTIVE'
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                             : selectedStudentForEnrollments.status === 'SUSPENDED'
-                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                            : selectedStudentForEnrollments.status === 'GRADUATED'
-                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                            : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
-                        }`}
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : selectedStudentForEnrollments.status === 'GRADUATED'
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
+                          }`}
                       >
                         {selectedStudentForEnrollments.status}
                       </span>
@@ -4546,11 +4639,10 @@ export default function StudentsPage() {
                         setEditModalError(null);
                         setEditModalSuccess(null);
                       }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-                        singleViewTab === 'edit'
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${singleViewTab === 'edit'
                           ? 'bg-neutral-100 text-neutral-700 border-neutral-200 hover:bg-neutral-200'
                           : 'bg-[#FFF4E5] text-[#CC6B00] border-[#FF8500]/30 hover:bg-[#FFE8CC]'
-                      }`}
+                        }`}
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                       <span>{singleViewTab === 'edit' ? 'View Details' : 'Edit Profile'}</span>
@@ -4572,11 +4664,10 @@ export default function StudentsPage() {
               <button
                 type="button"
                 onClick={() => setSingleViewTab('details')}
-                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0 ${
-                  singleViewTab === 'details'
+                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0 ${singleViewTab === 'details'
                     ? 'border-[#FF8500] text-[#CC6B00] bg-white rounded-t-lg shadow-2xs font-bold'
                     : 'border-transparent text-neutral-500 hover:text-neutral-900 hover:border-neutral-300'
-                }`}
+                  }`}
               >
                 <Layers className="w-3.5 h-3.5" />
                 <span>All Details</span>
@@ -4590,11 +4681,10 @@ export default function StudentsPage() {
                     setEditModalError(null);
                     setEditModalSuccess(null);
                   }}
-                  className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0 ${
-                    singleViewTab === 'edit'
+                  className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0 ${singleViewTab === 'edit'
                       ? 'border-[#FF8500] text-[#CC6B00] bg-white rounded-t-lg shadow-2xs font-bold'
                       : 'border-transparent text-neutral-500 hover:text-neutral-900 hover:border-neutral-300'
-                  }`}
+                    }`}
                 >
                   <Edit2 className="w-3.5 h-3.5" />
                   <span>Edit Profile & Guardians</span>
@@ -4604,11 +4694,10 @@ export default function StudentsPage() {
               <button
                 type="button"
                 onClick={() => setSingleViewTab('enrollments')}
-                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0 ${
-                  singleViewTab === 'enrollments'
+                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0 ${singleViewTab === 'enrollments'
                     ? 'border-[#FF8500] text-[#CC6B00] bg-white rounded-t-lg shadow-2xs font-bold'
                     : 'border-transparent text-neutral-500 hover:text-neutral-900 hover:border-neutral-300'
-                }`}
+                  }`}
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>
@@ -4662,15 +4751,14 @@ export default function StudentsPage() {
                         <div>
                           <span className="text-neutral-400 block text-[11px]">Account Status</span>
                           <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold mt-0.5 ${
-                              selectedStudentForEnrollments.status === 'ACTIVE'
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold mt-0.5 ${selectedStudentForEnrollments.status === 'ACTIVE'
                                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                 : selectedStudentForEnrollments.status === 'SUSPENDED'
-                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                : selectedStudentForEnrollments.status === 'GRADUATED'
-                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                : 'bg-neutral-100 text-neutral-600'
-                            }`}
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  : selectedStudentForEnrollments.status === 'GRADUATED'
+                                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                    : 'bg-neutral-100 text-neutral-600'
+                              }`}
                           >
                             {selectedStudentForEnrollments.status}
                           </span>
@@ -4686,10 +4774,10 @@ export default function StudentsPage() {
                           <span className="font-medium text-neutral-800">
                             {selectedStudentForEnrollments.dob
                               ? new Date(selectedStudentForEnrollments.dob).toLocaleDateString(undefined, {
-                                  year: 'numeric',
-                                  month: 'short',
-                                  day: 'numeric',
-                                })
+                                year: 'numeric',
+                                month: 'short',
+                                day: 'numeric',
+                              })
                               : 'Not recorded'}
                           </span>
                         </div>
@@ -4902,16 +4990,30 @@ export default function StudentsPage() {
                       </div>
 
                       <div className="p-3 bg-gradient-to-br from-emerald-50 to-teal-50/50 rounded-xl border border-emerald-200">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <span className="text-[11px] font-semibold text-emerald-800">Available Advance Balance</span>
                           <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[9px] font-bold rounded">
-                            READY TO SETTLE
+                            UNALLOCATED
                           </span>
                         </div>
-                        <div className="text-lg font-extrabold text-emerald-700 mt-1">
-                          ₹{(advanceSummary?.availableBalance || 0).toLocaleString('en-IN')}
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <div className="text-lg font-extrabold text-emerald-700">
+                            ₹{(advanceSummary?.availableBalance || 0).toLocaleString('en-IN')}
+                          </div>
+                          {isSuperAdmin && (advanceSummary?.availableBalance || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleDeleteAllUnallocatedAdvance}
+                              disabled={deletingAdvanceEntryId === 'ALL_UNALLOCATED'}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-white text-red-600 border border-red-200 hover:bg-red-50 hover:border-red-300 transition cursor-pointer disabled:opacity-50"
+                              title="Delete only the unallocated advance balance (Super Admin Only)"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete Unallocated</span>
+                            </button>
+                          )}
                         </div>
-                        <span className="text-[10px] text-emerald-600 mt-0.5 block">Unallocated balance available</span>
+                        <span className="text-[10px] text-emerald-600 mt-0.5 block">Unallocated balance hold (deletable by Super Admin)</span>
                       </div>
                     </div>
 
@@ -4937,6 +5039,7 @@ export default function StudentsPage() {
                                 <th className="px-3 py-2">Reference / Invoice</th>
                                 <th className="px-3 py-2">Recorded By</th>
                                 <th className="px-3 py-2">Notes</th>
+                                {isSuperAdmin && <th className="px-3 py-2 text-right">Action</th>}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-neutral-100 bg-white">
@@ -4982,6 +5085,41 @@ export default function StudentsPage() {
                                   <td className="px-3 py-2 text-neutral-500 text-[11px] max-w-xs truncate">
                                     {tx.notes || '—'}
                                   </td>
+                                  {isSuperAdmin && (
+                                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                                      {tx.type === 'COLLECTION' && Number(tx.availableBalance ?? tx.amount ?? 0) > 0 ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleDeleteAdvanceEntry({
+                                              id: tx.id,
+                                              type: 'COLLECTION',
+                                              amount: Number(tx.amount || 0),
+                                              utilizedAmount: Number(tx.utilizedAmount || 0),
+                                              availableBalance: Number(tx.availableBalance ?? tx.amount ?? 0),
+                                              receiptNumber: tx.receiptNumber,
+                                            })
+                                          }
+                                          disabled={deletingAdvanceEntryId === tx.id}
+                                          className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-500 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition cursor-pointer disabled:opacity-50"
+                                          title={
+                                            Number(tx.utilizedAmount || 0) > 0
+                                              ? `Delete Unallocated Balance Hold ₹${Number(tx.availableBalance || 0).toLocaleString('en-IN')} from ${tx.receiptNumber || ''} (Super Admin Only)`
+                                              : `Delete Unallocated Advance Deposit ${tx.receiptNumber || ''} (Super Admin Only)`
+                                          }
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      ) : (
+                                        <span
+                                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-neutral-100 text-neutral-500 border border-neutral-200"
+                                          title="Allocated fees cannot be deleted"
+                                        >
+                                          Allocated
+                                        </span>
+                                      )}
+                                    </td>
+                                  )}
                                 </tr>
                               ))}
                             </tbody>
@@ -5349,11 +5487,105 @@ export default function StudentsPage() {
                       </div>
                       <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
                         <span className="text-[11px] font-semibold text-emerald-800 block">Available Advance Balance</span>
-                        <div className="text-base font-extrabold text-emerald-700 mt-1">
-                          ₹{(advanceSummary?.availableBalance || 0).toLocaleString('en-IN')}
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <div className="text-base font-extrabold text-emerald-700">
+                            ₹{(advanceSummary?.availableBalance || 0).toLocaleString('en-IN')}
+                          </div>
+                          {isSuperAdmin && (advanceSummary?.availableBalance || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleDeleteAllUnallocatedAdvance}
+                              disabled={deletingAdvanceEntryId === 'ALL_UNALLOCATED'}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-white text-red-600 border border-red-200 hover:bg-red-50 hover:border-red-300 transition cursor-pointer disabled:opacity-50"
+                              title="Delete only the unallocated advance balance (Super Admin Only)"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete Unallocated</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
+
+                    {/* Super Admin Only: Recorded Advance Entries with Delete Control */}
+                    {isSuperAdmin && advanceSummary?.advances && advanceSummary.advances.length > 0 && (
+                      <div className="p-3 bg-white border border-neutral-200 rounded-xl space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-neutral-700 uppercase tracking-wider">
+                            Recorded Advance Deposits ({advanceSummary.advances.length})
+                          </span>
+                          <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
+                            Super Admin Delete Access
+                          </span>
+                        </div>
+                        <div className="divide-y divide-neutral-100">
+                          {advanceSummary.advances.map((adv: any) => (
+                            <div
+                              key={adv.id}
+                              className="py-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <span className="font-mono font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                  {adv.receiptNumber}
+                                </span>
+                                <span className="font-mono font-bold text-neutral-900">
+                                  ₹{Number(adv.amount || 0).toLocaleString('en-IN')}
+                                </span>
+                                <span className="text-[11px] text-neutral-500">
+                                  • {adv.paymentMethod} •{' '}
+                                  {new Date(adv.paymentDate).toLocaleDateString('en-IN', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  })}
+                                </span>
+                                {Number(adv.utilizedAmount || 0) > 0 && (
+                                  <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                                    Allocated: ₹{Number(adv.utilizedAmount).toLocaleString('en-IN')}
+                                  </span>
+                                )}
+                                {Number(adv.availableBalance ?? adv.amount ?? 0) > 0 && (
+                                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                                    Hold: ₹{Number(adv.availableBalance ?? adv.amount ?? 0).toLocaleString('en-IN')}
+                                  </span>
+                                )}
+                              </div>
+                              {Number(adv.availableBalance ?? adv.amount ?? 0) > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDeleteAdvanceEntry({
+                                      id: adv.id,
+                                      type: 'COLLECTION',
+                                      amount: Number(adv.amount || 0),
+                                      utilizedAmount: Number(adv.utilizedAmount || 0),
+                                      availableBalance: Number(adv.availableBalance ?? adv.amount ?? 0),
+                                      receiptNumber: adv.receiptNumber,
+                                    })
+                                  }
+                                  disabled={deletingAdvanceEntryId === adv.id}
+                                  className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-500 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition cursor-pointer disabled:opacity-50 shrink-0"
+                                  title={
+                                    Number(adv.utilizedAmount || 0) > 0
+                                      ? `Delete Balance Hold ₹${Number(adv.availableBalance || 0).toLocaleString('en-IN')} from ${adv.receiptNumber} (Super Admin Only)`
+                                      : `Delete Unallocated Advance ${adv.receiptNumber} (Super Admin Only)`
+                                  }
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-neutral-100 text-neutral-500 border border-neutral-200 shrink-0"
+                                  title="Fully allocated to fees — cannot be deleted"
+                                >
+                                  Fully Allocated
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Record Additional Advance Collection Form */}
                     <div className="p-3.5 bg-neutral-50/80 border border-neutral-200 rounded-xl space-y-3">
@@ -5814,11 +6046,10 @@ export default function StudentsPage() {
                                         </span>
                                       )}
                                       <span
-                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                          courseCategory === 'ACADEMIC'
+                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${courseCategory === 'ACADEMIC'
                                             ? 'bg-blue-50 text-blue-700 border border-blue-200'
                                             : 'bg-purple-50 text-purple-700 border border-purple-200'
-                                        }`}
+                                          }`}
                                       >
                                         {courseCategory}
                                       </span>
@@ -5834,8 +6065,8 @@ export default function StudentsPage() {
                                         {en.enrolledAt
                                           ? new Date(en.enrolledAt).toLocaleDateString()
                                           : en.startDate
-                                          ? new Date(en.startDate).toLocaleDateString()
-                                          : 'Active'}
+                                            ? new Date(en.startDate).toLocaleDateString()
+                                            : 'Active'}
                                       </span>
                                       {en.invoices && en.invoices.length > 0 && (
                                         <>
@@ -5851,27 +6082,27 @@ export default function StudentsPage() {
                                     </div>
                                   </div>
 
-                                    {isPrivileged && (
-                                      <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
-                                        <button
-                                          type="button"
-                                          disabled={endingEnrollmentId === en.id}
-                                          onClick={() => handleStartEditEnrollment(en)}
-                                          className="px-3 py-1.5 bg-neutral-50 hover:bg-orange-50 text-neutral-800 hover:text-[#CC6B00] text-xs font-semibold rounded-lg border border-neutral-200 hover:border-orange-300 transition flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                                        >
-                                          <Edit2 className="w-3.5 h-3.5" />
-                                          <span>Edit</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={endingEnrollmentId === en.id}
-                                          onClick={() => handleEndEnrollment(en.id)}
-                                          className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold rounded-lg border border-rose-200 transition disabled:opacity-50 cursor-pointer"
-                                        >
-                                          {endingEnrollmentId === en.id ? 'Ending...' : 'End Enrollment'}
-                                        </button>
-                                      </div>
-                                    )}
+                                  {isPrivileged && (
+                                    <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                                      <button
+                                        type="button"
+                                        disabled={endingEnrollmentId === en.id}
+                                        onClick={() => handleStartEditEnrollment(en)}
+                                        className="px-3 py-1.5 bg-neutral-50 hover:bg-orange-50 text-neutral-800 hover:text-[#CC6B00] text-xs font-semibold rounded-lg border border-neutral-200 hover:border-orange-300 transition flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        <Edit2 className="w-3.5 h-3.5" />
+                                        <span>Edit</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={endingEnrollmentId === en.id}
+                                        onClick={() => handleEndEnrollment(en.id)}
+                                        className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold rounded-lg border border-rose-200 transition disabled:opacity-50 cursor-pointer"
+                                      >
+                                        {endingEnrollmentId === en.id ? 'Ending...' : 'End Enrollment'}
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })}
@@ -5882,104 +6113,104 @@ export default function StudentsPage() {
                       {/* Add New Enrollment Form */}
                       {isPrivileged && (
                         <div className="p-4 bg-neutral-50/80 border border-neutral-200 rounded-xl space-y-3">
-                        <h3 className="text-xs font-bold text-neutral-900 uppercase tracking-wider flex items-center gap-2">
-                          <Plus className="w-3.5 h-3.5 text-[#FF8500]" />
-                          Add New Enrollment (Academic Subject or Skill Course)
-                        </h3>
+                          <h3 className="text-xs font-bold text-neutral-900 uppercase tracking-wider flex items-center gap-2">
+                            <Plus className="w-3.5 h-3.5 text-[#FF8500]" />
+                            Add New Enrollment (Academic Subject or Skill Course)
+                          </h3>
 
-                        <form onSubmit={handleAddEnrollment} className="space-y-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            {/* Course Dropdown */}
-                            <div>
-                              <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
-                                Course / Standard *
-                              </label>
-                              <select
-                                required
-                                value={newEnrollment.courseId}
-                                onChange={(e) =>
-                                  setNewEnrollment({
-                                    courseId: e.target.value,
-                                    batchId: '',
-                                    subjectId: '',
-                                  })
-                                }
-                                className="w-full px-3 py-2 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500]"
-                              >
-                                <option value="">Select course / standard...</option>
-                                {courses.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.name} ({c.code}) - {c.category || 'ACADEMIC'}
+                          <form onSubmit={handleAddEnrollment} className="space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              {/* Course Dropdown */}
+                              <div>
+                                <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                                  Course / Standard *
+                                </label>
+                                <select
+                                  required
+                                  value={newEnrollment.courseId}
+                                  onChange={(e) =>
+                                    setNewEnrollment({
+                                      courseId: e.target.value,
+                                      batchId: '',
+                                      subjectId: '',
+                                    })
+                                  }
+                                  className="w-full px-3 py-2 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500]"
+                                >
+                                  <option value="">Select course / standard...</option>
+                                  {courses.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name} ({c.code}) - {c.category || 'ACADEMIC'}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              {/* Subject Dropdown */}
+                              <div>
+                                <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                                  Subject (Optional)
+                                </label>
+                                <select
+                                  value={newEnrollment.subjectId}
+                                  disabled={!newEnrollment.courseId}
+                                  onChange={(e) =>
+                                    setNewEnrollment({ ...newEnrollment, subjectId: e.target.value })
+                                  }
+                                  className="w-full px-3 py-2 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
+                                >
+                                  <option value="">All Standard Subjects</option>
+                                  {courses
+                                    .find((c) => c.id === newEnrollment.courseId)
+                                    ?.subjects?.map((sub) => (
+                                      <option key={sub.id} value={sub.id}>
+                                        {sub.name} ({sub.code})
+                                      </option>
+                                    ))}
+                                </select>
+                              </div>
+
+                              {/* Batch Dropdown */}
+                              <div>
+                                <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                                  Cohort Batch *
+                                </label>
+                                <select
+                                  required
+                                  value={newEnrollment.batchId}
+                                  disabled={!newEnrollment.courseId}
+                                  onChange={(e) =>
+                                    setNewEnrollment({ ...newEnrollment, batchId: e.target.value })
+                                  }
+                                  className="w-full px-3 py-2 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
+                                >
+                                  <option value="">
+                                    {newEnrollment.courseId
+                                      ? 'Select cohort batch...'
+                                      : 'Select course first'}
                                   </option>
-                                ))}
-                              </select>
+                                  {courses
+                                    .find((c) => c.id === newEnrollment.courseId)
+                                    ?.batches?.map((b) => (
+                                      <option key={b.id} value={b.id}>
+                                        {b.name} {b.code ? `(${b.code})` : ''}
+                                      </option>
+                                    ))}
+                                </select>
+                              </div>
                             </div>
 
-                            {/* Subject Dropdown */}
-                            <div>
-                              <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
-                                Subject (Optional)
-                              </label>
-                              <select
-                                value={newEnrollment.subjectId}
-                                disabled={!newEnrollment.courseId}
-                                onChange={(e) =>
-                                  setNewEnrollment({ ...newEnrollment, subjectId: e.target.value })
-                                }
-                                className="w-full px-3 py-2 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
+                            <div className="flex justify-end">
+                              <button
+                                type="submit"
+                                disabled={addingEnrollment || !newEnrollment.batchId}
+                                className="px-4 py-2 bg-[#FF8500] hover:bg-[#E67700] text-white text-xs font-semibold rounded-lg shadow-subtle transition disabled:opacity-50 cursor-pointer"
                               >
-                                <option value="">All Standard Subjects</option>
-                                {courses
-                                  .find((c) => c.id === newEnrollment.courseId)
-                                  ?.subjects?.map((sub) => (
-                                    <option key={sub.id} value={sub.id}>
-                                      {sub.name} ({sub.code})
-                                    </option>
-                                  ))}
-                              </select>
+                                {addingEnrollment ? 'Enrolling...' : '+ Add Enrollment'}
+                              </button>
                             </div>
-
-                            {/* Batch Dropdown */}
-                            <div>
-                              <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
-                                Cohort Batch *
-                              </label>
-                              <select
-                                required
-                                value={newEnrollment.batchId}
-                                disabled={!newEnrollment.courseId}
-                                onChange={(e) =>
-                                  setNewEnrollment({ ...newEnrollment, batchId: e.target.value })
-                                }
-                                className="w-full px-3 py-2 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
-                              >
-                                <option value="">
-                                  {newEnrollment.courseId
-                                    ? 'Select cohort batch...'
-                                    : 'Select course first'}
-                                </option>
-                                {courses
-                                  .find((c) => c.id === newEnrollment.courseId)
-                                  ?.batches?.map((b) => (
-                                    <option key={b.id} value={b.id}>
-                                      {b.name} {b.code ? `(${b.code})` : ''}
-                                    </option>
-                                  ))}
-                              </select>
-                            </div>
-                          </div>
-
-                          <div className="flex justify-end">
-                            <button
-                              type="submit"
-                              disabled={addingEnrollment || !newEnrollment.batchId}
-                              className="px-4 py-2 bg-[#FF8500] hover:bg-[#E67700] text-white text-xs font-semibold rounded-lg shadow-subtle transition disabled:opacity-50 cursor-pointer"
-                            >
-                              {addingEnrollment ? 'Enrolling...' : '+ Add Enrollment'}
-                            </button>
-                          </div>
-                        </form>
-                      </div>
+                          </form>
+                        </div>
                       )}
 
                       {/* Historical / Inactive Enrollments */}
@@ -6012,8 +6243,8 @@ export default function StudentsPage() {
                                       {en.endedAt
                                         ? new Date(en.endedAt).toLocaleDateString()
                                         : en.endDate
-                                        ? new Date(en.endDate).toLocaleDateString()
-                                        : 'Inactive'}
+                                          ? new Date(en.endDate).toLocaleDateString()
+                                          : 'Inactive'}
                                     </span>
                                   </div>
                                 );

@@ -1,6 +1,8 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { StudentsService } from './students.service';
-import { PaymentMethod, InvoiceStatus, Prisma } from '@prisma/client';
+import { StudentsController } from './students.controller';
+import { ROLES_KEY } from '../../common/decorators/roles.decorator';
+import { PaymentMethod, InvoiceStatus, Prisma, UserRoleType } from '@prisma/client';
 
 describe('Student Advance Management & Allocation Suite', () => {
   let studentsService: StudentsService;
@@ -22,10 +24,20 @@ describe('Student Advance Management & Allocation Suite', () => {
         create: jest.fn(),
         findMany: jest.fn(),
         findFirst: jest.fn(),
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn(),
+        delete: jest.fn(),
         count: jest.fn().mockResolvedValue(0),
       },
       studentAdvanceAllocation: {
         create: jest.fn(),
+        findFirst: jest.fn(),
+        delete: jest.fn(),
+        deleteMany: jest.fn(),
+      },
+      staffAccrualLedger: {
+        findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn(),
       },
       feeInvoice: {
         findUnique: jest.fn(),
@@ -486,6 +498,229 @@ describe('Student Advance Management & Allocation Suite', () => {
       expect(res.isDuplicateRetry).toBe(true);
       expect(res.receiptNumber).toBe('ADV-2026-00001');
       expect(mockPrisma.studentAdvance.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Scenario 12: Super Admin Only Balance-Hold-Only Advance Deletion', () => {
+    it('restricts DELETE advance endpoints strictly to SUPER_ADMIN role only', () => {
+      const deleteAdvanceRoles = Reflect.getMetadata(
+        ROLES_KEY,
+        StudentsController.prototype.deleteAdvance,
+      );
+      const deleteAllocationRoles = Reflect.getMetadata(
+        ROLES_KEY,
+        StudentsController.prototype.deleteAdvanceAllocation,
+      );
+      const deleteUnallocatedRoles = Reflect.getMetadata(
+        ROLES_KEY,
+        StudentsController.prototype.deleteUnallocatedAdvances,
+      );
+
+      expect(deleteAdvanceRoles).toEqual([UserRoleType.SUPER_ADMIN]);
+      expect(deleteAllocationRoles).toEqual([UserRoleType.SUPER_ADMIN]);
+      expect(deleteUnallocatedRoles).toEqual([UserRoleType.SUPER_ADMIN]);
+    });
+
+    it('deletes only unallocated amounts across all advances of a student while keeping allocated fees untouched', async () => {
+      mockPrisma.studentAdvance.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 'adv-full',
+            receiptNumber: 'ADV-2026-00001',
+            amount: new Prisma.Decimal(1000),
+            student: { studentCode: 'RCA-001', firstName: 'John', lastName: 'Doe' },
+            allocations: [{ allocatedAmount: new Prisma.Decimal(1000) }],
+          },
+          {
+            id: 'adv-partial',
+            receiptNumber: 'ADV-2026-00002',
+            amount: new Prisma.Decimal(2000),
+            student: { studentCode: 'RCA-001', firstName: 'John', lastName: 'Doe' },
+            allocations: [{ allocatedAmount: new Prisma.Decimal(800) }],
+          },
+          {
+            id: 'adv-unused',
+            receiptNumber: 'ADV-2026-00003',
+            amount: new Prisma.Decimal(500),
+            student: { studentCode: 'RCA-001', firstName: 'John', lastName: 'Doe' },
+            allocations: [],
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'adv-full',
+            receiptNumber: 'ADV-2026-00001',
+            amount: new Prisma.Decimal(1000),
+            paymentMethod: PaymentMethod.CASH,
+            paymentDate: new Date('2026-10-20'),
+            allocations: [{ id: 'al-1', invoiceId: 'inv-1', allocatedAmount: new Prisma.Decimal(1000) }],
+          },
+          {
+            id: 'adv-partial',
+            receiptNumber: 'ADV-2026-00002',
+            amount: new Prisma.Decimal(800),
+            paymentMethod: PaymentMethod.UPI,
+            paymentDate: new Date('2026-10-24'),
+            allocations: [{ id: 'al-2', invoiceId: 'inv-2', allocatedAmount: new Prisma.Decimal(800) }],
+          },
+        ]);
+
+      const res = await studentsService.deleteUnallocatedAdvances('student-1', 'super-admin-1');
+
+      expect(mockPrisma.studentAdvance.update).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.studentAdvance.update).toHaveBeenCalledWith({
+        where: { id: 'adv-partial' },
+        data: { amount: new Prisma.Decimal(800) },
+      });
+      expect(mockPrisma.studentAdvance.delete).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.studentAdvance.delete).toHaveBeenCalledWith({
+        where: { id: 'adv-unused' },
+      });
+      expect(mockPrisma.feeInvoice.update).not.toHaveBeenCalled();
+      expect(res.success).toBe(true);
+      expect(res.deletedAmount).toBe(1700);
+      expect(res.retainedAllocatedAmount).toBe(1800);
+      expect(res.summary.availableBalance).toBe(0);
+      expect(res.summary.totalUtilized).toBe(1800);
+    });
+
+    it('permanently deletes a completely unallocated advance deposit', async () => {
+      mockPrisma.studentAdvance.findFirst.mockResolvedValue({
+        id: 'adv-unalloc-1',
+        studentId: 'student-1',
+        receiptNumber: 'ADV-2026-00041',
+        amount: new Prisma.Decimal(2000),
+        student: { studentCode: 'RCA-001', firstName: 'John', lastName: 'Doe' },
+        allocations: [],
+      });
+      mockPrisma.studentAdvance.findMany.mockResolvedValue([]);
+
+      const res = await studentsService.deleteAdvance('student-1', 'adv-unalloc-1', 'super-admin-1');
+
+      expect(mockPrisma.$queryRawUnsafe).toHaveBeenCalledWith(
+        'SELECT id FROM students WHERE id = $1 FOR UPDATE',
+        'student-1',
+      );
+      expect(mockPrisma.studentAdvance.delete).toHaveBeenCalledWith({
+        where: { id: 'adv-unalloc-1' },
+      });
+      expect(mockPrisma.studentAdvance.update).not.toHaveBeenCalled();
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            actorId: 'super-admin-1',
+            action: 'STUDENT_ADVANCE_DELETED',
+            entityType: 'StudentAdvance',
+            entityId: 'adv-unalloc-1',
+          }),
+        }),
+      );
+      expect(res.success).toBe(true);
+      expect(res.mode).toBe('FULL_DELETE');
+      expect(res.deletedAmount).toBe(2000);
+      expect(res.retainedAllocatedAmount).toBe(0);
+    });
+
+    it('deletes ONLY the unallocated balance hold on a partially allocated advance without touching allocated fees', async () => {
+      mockPrisma.studentAdvance.findFirst.mockResolvedValue({
+        id: 'adv-partial-1',
+        studentId: 'student-1',
+        receiptNumber: 'ADV-2026-00042',
+        amount: new Prisma.Decimal(2000),
+        student: { studentCode: 'RCA-001', firstName: 'John', lastName: 'Doe' },
+        allocations: [
+          {
+            id: 'alloc-1',
+            invoiceId: 'inv-1',
+            allocatedAmount: new Prisma.Decimal(800),
+          },
+        ],
+      });
+      mockPrisma.studentAdvance.findMany.mockResolvedValue([
+        {
+          id: 'adv-partial-1',
+          receiptNumber: 'ADV-2026-00042',
+          amount: new Prisma.Decimal(800),
+          paymentMethod: PaymentMethod.CASH,
+          paymentDate: new Date('2026-10-24'),
+          allocations: [
+            {
+              id: 'alloc-1',
+              invoiceId: 'inv-1',
+              allocatedAmount: new Prisma.Decimal(800),
+              allocatedAt: new Date('2026-10-25'),
+            },
+          ],
+        },
+      ]);
+
+      const res = await studentsService.deleteAdvance('student-1', 'adv-partial-1', 'super-admin-1');
+
+      expect(mockPrisma.studentAdvance.update).toHaveBeenCalledWith({
+        where: { id: 'adv-partial-1' },
+        data: { amount: new Prisma.Decimal(800) },
+      });
+      expect(mockPrisma.studentAdvance.delete).not.toHaveBeenCalled();
+      expect(mockPrisma.studentAdvanceAllocation.deleteMany).not.toHaveBeenCalled();
+      expect(mockPrisma.feeInvoice.update).not.toHaveBeenCalled();
+      expect(mockPrisma.staffAccrualLedger.update).not.toHaveBeenCalled();
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            actorId: 'super-admin-1',
+            action: 'STUDENT_ADVANCE_BALANCE_DELETED',
+            entityType: 'StudentAdvance',
+            entityId: 'adv-partial-1',
+          }),
+        }),
+      );
+      expect(res.success).toBe(true);
+      expect(res.mode).toBe('BALANCE_HOLD_ONLY');
+      expect(res.deletedAmount).toBe(1200);
+      expect(res.retainedAllocatedAmount).toBe(800);
+      expect(res.summary.availableBalance).toBe(0);
+      expect(res.summary.totalUtilized).toBe(800);
+    });
+
+    it('rejects deleting a fully allocated advance deposit', async () => {
+      mockPrisma.studentAdvance.findFirst.mockResolvedValue({
+        id: 'adv-full-1',
+        studentId: 'student-1',
+        receiptNumber: 'ADV-2026-00043',
+        amount: new Prisma.Decimal(1000),
+        student: { studentCode: 'RCA-001', firstName: 'John', lastName: 'Doe' },
+        allocations: [
+          {
+            id: 'alloc-1',
+            invoiceId: 'inv-1',
+            allocatedAmount: new Prisma.Decimal(1000),
+          },
+        ],
+      });
+
+      await expect(
+        studentsService.deleteAdvance('student-1', 'adv-full-1', 'super-admin-1'),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(mockPrisma.studentAdvance.delete).not.toHaveBeenCalled();
+      expect(mockPrisma.studentAdvance.update).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when deleting a non-existent advance deposit', async () => {
+      mockPrisma.studentAdvance.findFirst.mockResolvedValue(null);
+
+      await expect(
+        studentsService.deleteAdvance('student-1', 'missing-adv', 'super-admin-1'),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects deleting allocated advance fee entries', async () => {
+      await expect(
+        studentsService.deleteAdvanceAllocation('student-1', 'alloc-del-1', 'super-admin-1'),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(mockPrisma.studentAdvanceAllocation.delete).not.toHaveBeenCalled();
+      expect(mockPrisma.feeInvoice.update).not.toHaveBeenCalled();
     });
   });
 });

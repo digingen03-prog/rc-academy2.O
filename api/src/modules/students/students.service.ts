@@ -40,7 +40,7 @@ export class StudentsService {
     private readonly prisma: PrismaService,
     private readonly attendanceCodeService: AttendanceCodeService,
     private readonly feesService: FeesService,
-  ) {}
+  ) { }
 
   /**
    * Resolves the student query filter condition for a staff member based on their active assignments
@@ -250,15 +250,15 @@ export class StudentsService {
       status: s.status,
       currentBatch: s.batchEnrollments[0]?.batch
         ? {
-            id: s.batchEnrollments[0].batch.id,
-            name: s.batchEnrollments[0].batch.name,
-            code: s.batchEnrollments[0].batch.code,
-            class: {
-              id: s.batchEnrollments[0].batch.class.id,
-              name: s.batchEnrollments[0].batch.class.name,
-              code: s.batchEnrollments[0].batch.class.code,
-            },
-          }
+          id: s.batchEnrollments[0].batch.id,
+          name: s.batchEnrollments[0].batch.name,
+          code: s.batchEnrollments[0].batch.code,
+          class: {
+            id: s.batchEnrollments[0].batch.class.id,
+            name: s.batchEnrollments[0].batch.class.name,
+            code: s.batchEnrollments[0].batch.class.code,
+          },
+        }
         : null,
       enrollments: s.batchEnrollments.map((be) => ({
         id: be.id,
@@ -2020,6 +2020,8 @@ export class StudentsService {
       type: 'COLLECTION' | 'ALLOCATION';
       date: string;
       amount: number;
+      utilizedAmount?: number;
+      availableBalance?: number;
       paymentMethod?: string;
       reference?: string;
       notes?: string;
@@ -2035,11 +2037,20 @@ export class StudentsService {
         ? `${adv.recordedBy.firstName || ''} ${adv.recordedBy.lastName || ''}`.trim()
         : 'System Admin';
 
+      const advAmountDec = new Prisma.Decimal(adv.amount);
+      let advUtilizedDec = new Prisma.Decimal(0);
+      for (const al of adv.allocations || []) {
+        advUtilizedDec = advUtilizedDec.add(new Prisma.Decimal(al.allocatedAmount));
+      }
+      const advAvailableDec = Prisma.Decimal.max(0, advAmountDec.sub(advUtilizedDec));
+
       history.push({
         id: adv.id,
         type: 'COLLECTION',
         date: advDate,
-        amount: new Prisma.Decimal(adv.amount).toNumber(),
+        amount: advAmountDec.toNumber(),
+        utilizedAmount: advUtilizedDec.toNumber(),
+        availableBalance: advAvailableDec.toNumber(),
         paymentMethod: adv.paymentMethod || 'CASH',
         reference: adv.reference || undefined,
         notes: adv.notes || undefined,
@@ -2352,6 +2363,281 @@ export class StudentsService {
         summary: updatedSummary,
       };
     });
+  }
+
+  /**
+   * Reverts a single StudentAdvanceAllocation's effect on its FeeInvoice and StaffAccrualLedger
+   * inside an active database transaction.
+   */
+  private async revertAdvanceAllocationTx(
+    tx: any,
+    alloc: { invoiceId: string; studentId: string; allocatedAmount: any },
+  ) {
+    const allocAmt = new Prisma.Decimal(alloc.allocatedAmount || 0);
+    if (allocAmt.lte(0) || !alloc.invoiceId) return;
+
+    const inv = tx.feeInvoice?.findUnique
+      ? await tx.feeInvoice.findUnique({ where: { id: alloc.invoiceId } })
+      : null;
+
+    if (inv) {
+      const netTotal = Prisma.Decimal.max(
+        0,
+        new Prisma.Decimal(inv.totalAmount || 0).sub(inv.discountAmount || 0),
+      );
+      const newPaid = Prisma.Decimal.max(
+        0,
+        new Prisma.Decimal(inv.paidAmount || 0).sub(allocAmt),
+      );
+      const newBalance = Prisma.Decimal.min(
+        netTotal,
+        new Prisma.Decimal(inv.balanceAmount || 0).add(allocAmt),
+      );
+      const newStatus = newPaid.lte(0)
+        ? InvoiceStatus.UNPAID
+        : newBalance.lte(0)
+          ? InvoiceStatus.PAID
+          : InvoiceStatus.PARTIAL;
+
+      await tx.feeInvoice.update({
+        where: { id: inv.id },
+        data: {
+          paidAmount: newPaid,
+          balanceAmount: newBalance,
+          status: newStatus,
+        },
+      });
+    }
+
+    if (tx.staffAccrualLedger?.findMany) {
+      const accruals = await tx.staffAccrualLedger.findMany({
+        where: {
+          studentId: alloc.studentId,
+          invoiceId: alloc.invoiceId,
+          type: 'ACCRUAL',
+        },
+      });
+      for (const ledger of accruals) {
+        const decremented = Prisma.Decimal.max(
+          0,
+          new Prisma.Decimal(ledger.studentFeePaid || 0).sub(allocAmt),
+        );
+        await tx.staffAccrualLedger.update({
+          where: { id: ledger.id },
+          data: { studentFeePaid: decremented },
+        });
+      }
+    }
+  }
+
+  /**
+   * Deletes the unallocated balance hold of a StudentAdvance deposit (SUPER_ADMIN only).
+   * - If the advance is fully allocated (availableBalance <= 0): rejected (allocated fees cannot be deleted).
+   * - If partially allocated (utilized > 0 && available > 0): removes ONLY the unallocated balance hold
+   *   by reducing `amount` to `utilizedAmount`, leaving all fee allocations & invoices completely untouched.
+   * - If completely unallocated (utilized === 0): permanently deletes the StudentAdvance row.
+   */
+  async deleteAdvance(studentId: string, advanceId: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRawUnsafe === 'function') {
+        await (tx as any).$queryRawUnsafe(
+          'SELECT id FROM students WHERE id = $1 FOR UPDATE',
+          studentId,
+        );
+      }
+
+      const advance = await (tx as any).studentAdvance.findFirst({
+        where: { id: advanceId, studentId },
+        include: {
+          allocations: true,
+          student: {
+            select: { studentCode: true, firstName: true, lastName: true },
+          },
+        },
+      });
+
+      if (!advance) {
+        throw new NotFoundException(`Advance record ${advanceId} not found for student ${studentId}`);
+      }
+
+      const existingAllocations: any[] = Array.isArray(advance.allocations) ? advance.allocations : [];
+      const originalAmount = new Prisma.Decimal(advance.amount || 0);
+      let utilizedAmount = new Prisma.Decimal(0);
+      for (const al of existingAllocations) {
+        utilizedAmount = utilizedAmount.add(new Prisma.Decimal(al.allocatedAmount || 0));
+      }
+      const availableBalance = originalAmount.sub(utilizedAmount);
+
+      if (availableBalance.lte(0)) {
+        throw new BadRequestException(
+          `Cannot delete advance ${advance.receiptNumber}: the full amount (₹${originalAmount.toNumber()}) is already allocated to fees. Only unallocated balance hold amounts can be deleted.`,
+        );
+      }
+
+      const isPartialBalanceHoldDelete = utilizedAmount.gt(0);
+
+      if (isPartialBalanceHoldDelete) {
+        // Keep allocated fee portion intact; remove only the unallocated balance hold
+        await (tx as any).studentAdvance.update({
+          where: { id: advanceId },
+          data: {
+            amount: utilizedAmount,
+          },
+        });
+      } else {
+        // Completely unallocated: delete the entire advance deposit record
+        await (tx as any).studentAdvance.delete({
+          where: { id: advanceId },
+        });
+      }
+
+      if ((tx as any).auditLog?.create) {
+        await (tx as any).auditLog.create({
+          data: {
+            actorId,
+            action: isPartialBalanceHoldDelete
+              ? 'STUDENT_ADVANCE_BALANCE_DELETED'
+              : 'STUDENT_ADVANCE_DELETED',
+            entityType: 'StudentAdvance',
+            entityId: advanceId,
+            details: {
+              studentId,
+              studentCode: advance.student?.studentCode,
+              receiptNumber: advance.receiptNumber,
+              mode: isPartialBalanceHoldDelete ? 'BALANCE_HOLD_ONLY' : 'FULL_DELETE',
+              previousAmount: originalAmount.toNumber(),
+              retainedAllocatedAmount: utilizedAmount.toNumber(),
+              deletedAmount: availableBalance.toNumber(),
+            },
+          },
+        });
+      }
+
+      this.logger.log(
+        isPartialBalanceHoldDelete
+          ? `Advance ${advance.receiptNumber}: Super Admin ${actorId} deleted unallocated balance hold ₹${availableBalance.toNumber()} (retained allocated ₹${utilizedAmount.toNumber()}).`
+          : `Advance ${advance.receiptNumber} (₹${originalAmount.toNumber()}) deleted by Super Admin ${actorId}.`,
+      );
+
+      const summary = await this.getStudentAdvanceSummary(studentId, tx);
+      return {
+        success: true,
+        mode: isPartialBalanceHoldDelete ? 'BALANCE_HOLD_ONLY' : 'FULL_DELETE',
+        deletedAdvanceId: advanceId,
+        receiptNumber: advance.receiptNumber,
+        deletedAmount: availableBalance.toNumber(),
+        retainedAllocatedAmount: utilizedAmount.toNumber(),
+        summary,
+      };
+    });
+  }
+
+  /**
+   * Deletes ONLY the unallocated balance hold across all advances of a student (SUPER_ADMIN only).
+   * - Fully allocated advances are untouched.
+   * - Partially allocated advances have `amount` trimmed to `utilizedAmount` (keeping all fee allocations intact).
+   * - Completely unallocated advances are deleted.
+   */
+  async deleteUnallocatedAdvances(studentId: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRawUnsafe === 'function') {
+        await (tx as any).$queryRawUnsafe(
+          'SELECT id FROM students WHERE id = $1 FOR UPDATE',
+          studentId,
+        );
+      }
+
+      const advances: any[] = await (tx as any).studentAdvance.findMany({
+        where: { studentId },
+        include: {
+          allocations: true,
+          student: {
+            select: { studentCode: true, firstName: true, lastName: true },
+          },
+        },
+        orderBy: { paymentDate: 'asc' },
+      });
+
+      let totalDeleted = new Prisma.Decimal(0);
+      let totalRetainedAllocated = new Prisma.Decimal(0);
+      const affectedReceipts: string[] = [];
+
+      for (const adv of advances) {
+        const originalAmount = new Prisma.Decimal(adv.amount || 0);
+        const existingAllocations: any[] = Array.isArray(adv.allocations) ? adv.allocations : [];
+        let utilizedAmount = new Prisma.Decimal(0);
+        for (const al of existingAllocations) {
+          utilizedAmount = utilizedAmount.add(new Prisma.Decimal(al.allocatedAmount || 0));
+        }
+
+        totalRetainedAllocated = totalRetainedAllocated.add(utilizedAmount);
+        const unallocated = originalAmount.sub(utilizedAmount);
+        if (unallocated.lte(0)) {
+          continue;
+        }
+
+        if (utilizedAmount.gt(0)) {
+          await (tx as any).studentAdvance.update({
+            where: { id: adv.id },
+            data: { amount: utilizedAmount },
+          });
+        } else {
+          await (tx as any).studentAdvance.delete({
+            where: { id: adv.id },
+          });
+        }
+
+        totalDeleted = totalDeleted.add(unallocated);
+        affectedReceipts.push(adv.receiptNumber);
+      }
+
+      if (totalDeleted.lte(0)) {
+        throw new BadRequestException(
+          'No unallocated advance balance available to delete. Allocated fee amounts cannot be deleted.',
+        );
+      }
+
+      if ((tx as any).auditLog?.create) {
+        await (tx as any).auditLog.create({
+          data: {
+            actorId,
+            action: 'STUDENT_ADVANCE_UNALLOCATED_DELETED',
+            entityType: 'StudentAdvance',
+            entityId: studentId,
+            details: {
+              studentId,
+              studentCode: advances[0]?.student?.studentCode,
+              deletedUnallocatedAmount: totalDeleted.toNumber(),
+              retainedAllocatedAmount: totalRetainedAllocated.toNumber(),
+              affectedReceipts,
+            },
+          },
+        });
+      }
+
+      this.logger.log(
+        `Super Admin ${actorId} deleted unallocated advance balance ₹${totalDeleted.toNumber()} for student ${studentId} (retained allocated ₹${totalRetainedAllocated.toNumber()}).`,
+      );
+
+      const summary = await this.getStudentAdvanceSummary(studentId, tx);
+      return {
+        success: true,
+        deletedAmount: totalDeleted.toNumber(),
+        retainedAllocatedAmount: totalRetainedAllocated.toNumber(),
+        affectedReceipts,
+        summary,
+      };
+    });
+  }
+
+  /**
+   * Allocated advance fee entries cannot be deleted once applied to an invoice.
+   * Only unallocated advance balance hold amounts are deletable (by SUPER_ADMIN).
+   */
+  async deleteAdvanceAllocation(_studentId: string, _allocationId: string, _actorId: string) {
+    throw new BadRequestException(
+      'Allocated advance fees cannot be deleted. Only unallocated advance balance hold amounts can be deleted.',
+    );
   }
 }
 

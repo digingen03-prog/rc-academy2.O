@@ -3132,20 +3132,41 @@ export class FeesService {
     const advanceRows: any[] = (this.prisma as any).studentAdvance?.findMany
       ? await (this.prisma as any).studentAdvance.findMany({
           where: { studentId },
-          include: { allocations: true },
-          orderBy: { paymentDate: 'asc' },
+          include: {
+            allocations: true,
+            recordedBy: {
+              select: { id: true, firstName: true, lastName: true },
+            },
+          },
+          orderBy: { paymentDate: 'desc' },
         })
       : [];
-    const totalAdvanceCollected = advanceRows.reduce(
-      (sum, row) => sum + Number(row.amount || 0),
-      0,
-    );
-    const totalAdvanceUtilized = advanceRows.reduce(
-      (sum, row) =>
-        sum +
-        (Array.isArray(row.allocations)
-          ? row.allocations.reduce((s: number, a: any) => s + Number(a.allocatedAmount || 0), 0)
-          : 0),
+    const formattedAdvances = advanceRows.map((row: any) => {
+      const amt = Number(row.amount || 0);
+      const utilized = Array.isArray(row.allocations)
+        ? row.allocations.reduce((s: number, a: any) => s + Number(a.allocatedAmount || 0), 0)
+        : 0;
+      const remaining = Math.max(0, Math.round((amt - utilized) * 100) / 100);
+      return {
+        id: row.id,
+        receiptNumber: row.receiptNumber || '',
+        amount: amt,
+        paymentMethod: row.paymentMethod || 'CASH',
+        paymentDate: row.paymentDate
+          ? new Date(row.paymentDate).toISOString()
+          : new Date().toISOString(),
+        reference: row.reference || null,
+        notes: row.notes || null,
+        utilizedAmount: Math.round(utilized * 100) / 100,
+        availableBalance: remaining,
+        recordedByName: row.recordedBy
+          ? `${row.recordedBy.firstName || ''} ${row.recordedBy.lastName || ''}`.trim()
+          : null,
+      };
+    });
+    const totalAdvanceCollected = formattedAdvances.reduce((sum, row) => sum + row.amount, 0);
+    const totalAdvanceUtilized = formattedAdvances.reduce(
+      (sum, row) => sum + row.utilizedAmount,
       0,
     );
     const availableAdvanceBalance = Math.max(
@@ -3169,7 +3190,8 @@ export class FeesService {
         totalCollected: totalAdvanceCollected,
         totalUtilized: totalAdvanceUtilized,
         availableBalance: availableAdvanceBalance,
-        advancesCount: advanceRows.length,
+        advancesCount: formattedAdvances.length,
+        advances: formattedAdvances,
       },
       enrolledCourses: activeEnrollments,
       courseFees: courseAccounts,

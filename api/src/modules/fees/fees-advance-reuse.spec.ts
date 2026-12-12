@@ -326,12 +326,23 @@ describe('FeesService - Student Advance Reuse in Fee Collection', () => {
     ]);
 
     const account: any = await feesService.getStudentFeeAccount('stu-1', 'December 2026');
-    expect(account.advanceSummary).toEqual({
-      totalCollected: 3500,
-      totalUtilized: 1200,
-      availableBalance: 2300,
-      advancesCount: 2,
-    });
+    expect(account.advanceSummary).toEqual(
+      expect.objectContaining({
+        totalCollected: 3500,
+        totalUtilized: 1200,
+        availableBalance: 2300,
+        advancesCount: 2,
+      }),
+    );
+    expect(account.advanceSummary.advances).toHaveLength(2);
+    expect(account.advanceSummary.advances[0]).toEqual(
+      expect.objectContaining({
+        id: 'adv-1',
+        amount: 3000,
+        utilizedAmount: 1200,
+        availableBalance: 1800,
+      }),
+    );
   });
 
   it('includes real StudentAdvanceAllocation entries in getStudentFeeAccount payments & courseFees allocations', async () => {

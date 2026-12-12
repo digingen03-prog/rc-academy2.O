@@ -177,6 +177,18 @@ export interface StudentDetailedAccount {
     totalUtilized: number;
     availableBalance: number;
     advancesCount?: number;
+    advances?: {
+      id: string;
+      receiptNumber: string;
+      amount: number;
+      paymentMethod: string;
+      paymentDate: string;
+      reference?: string | null;
+      notes?: string | null;
+      utilizedAmount: number;
+      availableBalance: number;
+      recordedByName?: string | null;
+    }[];
   };
   consolidatedAccount: {
     totalCoursesEnrolled: number;

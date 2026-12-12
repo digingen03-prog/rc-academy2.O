@@ -203,6 +203,35 @@ export class StudentsController {
     return this.studentsService.allocateAdvance(id, dto, actorId);
   }
 
+  @Delete(':id/advances/unallocated')
+  @Roles(UserRoleType.SUPER_ADMIN)
+  async deleteUnallocatedAdvances(
+    @Param('id') id: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.studentsService.deleteUnallocatedAdvances(id, actorId);
+  }
+
+  @Delete(':id/advances/allocations/:allocationId')
+  @Roles(UserRoleType.SUPER_ADMIN)
+  async deleteAdvanceAllocation(
+    @Param('id') id: string,
+    @Param('allocationId') allocationId: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.studentsService.deleteAdvanceAllocation(id, allocationId, actorId);
+  }
+
+  @Delete(':id/advances/:advanceId')
+  @Roles(UserRoleType.SUPER_ADMIN)
+  async deleteAdvance(
+    @Param('id') id: string,
+    @Param('advanceId') advanceId: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.studentsService.deleteAdvance(id, advanceId, actorId);
+  }
+
   @Delete(':id')
   @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN)
   async remove(

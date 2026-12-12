@@ -125,7 +125,7 @@ export default function FeesPage() {
   const [filterStatus, setFilterStatus] = useState('');
 
   // Student Detail Modal state
-  const [studentModalTab, setStudentModalTab] = useState<'payments' | 'courses'>('payments');
+  const [studentModalTab, setStudentModalTab] = useState<'payments' | 'courses' | 'advances'>('payments');
   const [copiedRefId, setCopiedRefId] = useState<string | null>(null);
 
   // Overview Data
@@ -566,8 +566,8 @@ export default function FeesPage() {
         billedFallback > 0 && (distinctCoursesCount <= 1 || billedFallback < catalogFee || catalogFee <= 0)
           ? billedFallback
           : catalogFee > 0
-          ? catalogFee
-          : billedFallback;
+            ? catalogFee
+            : billedFallback;
 
       const isPaidPctBasis = parsed.percentageBasis === 'PAID_AMOUNT';
       let stStaffShare = Number(parsed.perStudentAmount) || 0;
@@ -646,25 +646,25 @@ export default function FeesPage() {
       );
       const filteredByBatch = as.batch?.name
         ? enrolledInCourse.filter((sa) =>
-            sa.enrolledCourses?.some(
-              (c) =>
-                c.courseId === as.classId &&
-                (c.batchName === as.batch.name || (c as any).batchId === as.batchId)
-            )
+          sa.enrolledCourses?.some(
+            (c) =>
+              c.courseId === as.classId &&
+              (c.batchName === as.batch.name || (c as any).batchId === as.batchId)
           )
+        )
         : enrolledInCourse;
 
       const targetSubName = String(as.subject?.name || (typeof as.subjectName === 'string' ? as.subjectName : as.subjectName?.name) || '').trim().toLowerCase();
       const filteredEligibleStudents = targetSubName
         ? filteredByBatch.filter((sa) => {
-            const courseEntries = (sa.enrolledCourses || []).filter((ec: any) => ec.courseId === as.classId);
-            const distinctSubs = new Set(
-              courseEntries
-                .map((e: any) => String(typeof e?.subjectName === 'string' ? e.subjectName : e?.subjectName?.name || e?.subject?.name || '').trim().toLowerCase())
-                .filter(Boolean),
-            );
-            return distinctSubs.size >= 3 || courseEntries.some((e: any) => !e?.subjectName) || distinctSubs.has(targetSubName);
-          })
+          const courseEntries = (sa.enrolledCourses || []).filter((ec: any) => ec.courseId === as.classId);
+          const distinctSubs = new Set(
+            courseEntries
+              .map((e: any) => String(typeof e?.subjectName === 'string' ? e.subjectName : e?.subjectName?.name || e?.subject?.name || '').trim().toLowerCase())
+              .filter(Boolean),
+          );
+          return distinctSubs.size >= 3 || courseEntries.some((e: any) => !e?.subjectName) || distinctSubs.has(targetSubName);
+        })
         : filteredByBatch;
 
       let liveAllCount = 0;
@@ -705,8 +705,8 @@ export default function FeesPage() {
         filteredEligibleStudents.length > 0
           ? liveTierEntitlementSum
           : parsed.mode === 'STUDENT_TIER_BASED'
-          ? eligibleStudents * computeTierPayoutAmount(parsed.allSubjectsType, parsed.allSubjectsValue, allFee)
-          : eligibleStudents * amountPerStudent;
+            ? eligibleStudents * computeTierPayoutAmount(parsed.allSubjectsType, parsed.allSubjectsValue, allFee)
+            : eligibleStudents * amountPerStudent;
 
       const totalEntitlement =
         assignmentSettlement?.totalEntitlement && assignmentSettlement.totalEntitlement > 0
@@ -960,8 +960,8 @@ export default function FeesPage() {
     const courseNames =
       student.enrolledCourses && student.enrolledCourses.length > 0
         ? student.enrolledCourses
-            .map((c) => c.courseName + (c.subjectName ? ` (${c.subjectName})` : ''))
-            .join(', ')
+          .map((c) => c.courseName + (c.subjectName ? ` (${c.subjectName})` : ''))
+          .join(', ')
         : 'Enrolled Courses';
 
     const balanceFormatted = `₹${student.consolidatedBalance.toLocaleString()}`;
@@ -1174,21 +1174,21 @@ export default function FeesPage() {
     const items =
       courseFees.length > 0
         ? courseFees.map((cf) => ({
-            description: `${cf.courseName}${cf.subjectName ? ` (${cf.subjectName})` : ''}`,
-            courseName: cf.billingPeriod ? `Billing Period: ${cf.billingPeriod}` : undefined,
-            amount: cf.totalAmount,
-            discount: cf.discountAmount,
-            paid: cf.paidAmount,
-            balance: cf.balanceAmount,
-            billingPeriod: cf.billingPeriod || null,
-          }))
+          description: `${cf.courseName}${cf.subjectName ? ` (${cf.subjectName})` : ''}`,
+          courseName: cf.billingPeriod ? `Billing Period: ${cf.billingPeriod}` : undefined,
+          amount: cf.totalAmount,
+          discount: cf.discountAmount,
+          paid: cf.paidAmount,
+          balance: cf.balanceAmount,
+          billingPeriod: cf.billingPeriod || null,
+        }))
         : (accountFallback?.enrolledCourses || detail.enrolledCourses || []).map((c: any) => ({
-            description: `${c.courseName}${c.subjectName ? ` (${c.subjectName})` : ''}`,
-            amount: consolidated?.consolidatedTotalBilled ?? accountFallback?.consolidatedBilled ?? 0,
-            discount: consolidated?.consolidatedDiscounts ?? accountFallback?.consolidatedDiscounts ?? 0,
-            paid: consolidated?.consolidatedPaid ?? accountFallback?.consolidatedPaid ?? 0,
-            balance: consolidated?.consolidatedBalance ?? accountFallback?.consolidatedBalance ?? 0,
-          }));
+          description: `${c.courseName}${c.subjectName ? ` (${c.subjectName})` : ''}`,
+          amount: consolidated?.consolidatedTotalBilled ?? accountFallback?.consolidatedBilled ?? 0,
+          discount: consolidated?.consolidatedDiscounts ?? accountFallback?.consolidatedDiscounts ?? 0,
+          paid: consolidated?.consolidatedPaid ?? accountFallback?.consolidatedPaid ?? 0,
+          balance: consolidated?.consolidatedBalance ?? accountFallback?.consolidatedBalance ?? 0,
+        }));
 
     const overallStatus = consolidated?.overallStatus || accountFallback?.overallStatus || 'UNPAID';
 
@@ -1204,10 +1204,10 @@ export default function FeesPage() {
       }),
       paymentDate: latestPayment?.paidAt
         ? new Date(latestPayment.paidAt).toLocaleDateString('en-IN', {
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-          })
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        })
         : undefined,
       status: overallStatus === 'PAID' ? 'PAID' : overallStatus === 'PARTIAL' ? 'PARTIAL' : 'UNPAID',
       studentName: studentData.name || accountFallback?.name || 'Student',
@@ -1394,7 +1394,7 @@ export default function FeesPage() {
         c.courseId === standardId ||
         (course &&
           (String(c?.courseName || c?.className || c?.name || '').trim().toLowerCase() === String(course?.name || '').trim().toLowerCase() ||
-           String(c?.courseCode || c?.classCode || c?.code || '').trim().toLowerCase() === String(course?.code || '').trim().toLowerCase())),
+            String(c?.courseCode || c?.classCode || c?.code || '').trim().toLowerCase() === String(course?.code || '').trim().toLowerCase())),
     );
   };
 
@@ -1969,8 +1969,8 @@ export default function FeesPage() {
     const existingSelectedIds: string[] = Array.isArray(bundleDiscount?.selectedSubjectIds) && bundleDiscount.selectedSubjectIds.length > 0
       ? bundleDiscount.selectedSubjectIds
       : cfg.subject?.id
-      ? [cfg.subject.id]
-      : [];
+        ? [cfg.subject.id]
+        : [];
 
     let detectedTier: 'ALL' | 'TWO_SUBJECTS' | 'SINGLE_SUBJECT' | 'CUSTOM' = 'ALL';
     if (bundleDiscount?.tier) {
@@ -2039,8 +2039,8 @@ export default function FeesPage() {
         configForm.billingPeriod === 'MONTHLY'
           ? 'Monthly Tuition'
           : configForm.billingPeriod === 'ANNUAL'
-          ? 'Annual Tuition'
-          : `${configForm.billingPeriod} Tuition`;
+            ? 'Annual Tuition'
+            : `${configForm.billingPeriod} Tuition`;
       const batchPart = selectedBatch ? ` (${selectedBatch.name})` : '';
       const subPart = selectedSub ? ` - ${selectedSub.name}` : '';
       const resolvedName = String(configForm.name || '').trim() || `${selectedCourse?.name || 'Course'}${batchPart}${subPart} ${periodLabel}`;
@@ -2052,17 +2052,17 @@ export default function FeesPage() {
         !isSelectMode
           ? []
           : configForm.selectedSubjectIds.length > 0
-          ? configForm.selectedSubjectIds
-          : configForm.subjectId
-          ? [configForm.subjectId]
-          : [];
+            ? configForm.selectedSubjectIds
+            : configForm.subjectId
+              ? [configForm.subjectId]
+              : [];
 
       const targetCount =
         configForm.subjectTier === 'TWO_SUBJECTS'
           ? 2
           : configForm.subjectTier === 'SINGLE_SUBJECT'
-          ? 1
-          : null;
+            ? 1
+            : null;
 
       const bundleDiscounts = [
         {
@@ -2072,19 +2072,19 @@ export default function FeesPage() {
             configForm.subjectTier === 'ALL'
               ? 'All Subjects Standard Fixed Fee'
               : configForm.subjectTier === 'TWO_SUBJECTS'
-              ? '2-Subjects Package Fee'
-              : configForm.subjectTier === 'SINGLE_SUBJECT'
-              ? 'Single Subject Fee'
-              : 'Selected Subjects Package Fee',
+                ? '2-Subjects Package Fee'
+                : configForm.subjectTier === 'SINGLE_SUBJECT'
+                  ? 'Single Subject Fee'
+                  : 'Selected Subjects Package Fee',
           amount: Number(configForm.discountAmount) || 0,
           type:
             configForm.subjectTier === 'ALL'
               ? 'ALL_SUBJECTS_BUNDLE'
               : configForm.subjectTier === 'TWO_SUBJECTS'
-              ? 'TWO_SUBJECTS_BUNDLE'
-              : configForm.subjectTier === 'SINGLE_SUBJECT'
-              ? 'SINGLE_SUBJECT'
-              : 'SELECTED_SUBJECTS_BUNDLE',
+                ? 'TWO_SUBJECTS_BUNDLE'
+                : configForm.subjectTier === 'SINGLE_SUBJECT'
+                  ? 'SINGLE_SUBJECT'
+                  : 'SELECTED_SUBJECTS_BUNDLE',
           selectedSubjectIds: targetSelectedSubjectIds,
           fixedAmount: Math.max(0, (Number(configForm.amount) || 0) - (Number(configForm.discountAmount) || 0)),
         },
@@ -2459,6 +2459,96 @@ export default function FeesPage() {
     }
   };
 
+  // Super Admin ONLY: Delete Unallocated Advance Balance Hold (allocated fees cannot be deleted)
+  const handleDeleteAdvanceDeposit = async (
+    advanceId: string,
+    receiptNumber: string,
+    amount: number = 0,
+    utilizedAmount: number = 0,
+    availableBalance?: number,
+  ) => {
+    if (!isSuperAdmin || !selectedStudentDetail) {
+      alert('Access Restricted: Only Super Admin can delete advance amount details.');
+      return;
+    }
+
+    const available =
+      availableBalance !== undefined
+        ? Number(availableBalance)
+        : Math.max(0, Number(amount || 0) - Number(utilizedAmount || 0));
+
+    if (available <= 0) {
+      alert('This advance deposit is fully allocated to fees and cannot be deleted.');
+      return;
+    }
+
+    const ok = window.confirm(
+      utilizedAmount > 0
+        ? `₹${utilizedAmount.toLocaleString()} from advance "${receiptNumber || advanceId}" is already allocated to fees and will remain untouched.\n\nAre you sure you want to DELETE only the unallocated balance hold of ₹${available.toLocaleString()}? This action is audited and cannot be undone.`
+        : `Are you sure you want to permanently DELETE unallocated advance deposit "${receiptNumber || advanceId}" (₹${available.toLocaleString()})?\n\nThis action is audited and cannot be undone.`,
+    );
+    if (!ok) return;
+
+    try {
+      setDeletingPaymentId(advanceId);
+      const res: any = await ApiClient.fetch(
+        `/students/${selectedStudentDetail.student.id}/advances/${advanceId}`,
+        { method: 'DELETE' },
+      );
+      setSuccessMsg(
+        res?.mode === 'BALANCE_HOLD_ONLY'
+          ? `Unallocated balance hold (₹${available.toLocaleString()}) deleted from ${receiptNumber}. Allocated fee portion (₹${utilizedAmount.toLocaleString()}) remains intact.`
+          : `Unallocated advance deposit (${receiptNumber} • ₹${available.toLocaleString()}) deleted successfully.`,
+      );
+      await reloadAll();
+      await handleOpenStudentDetail(selectedStudentDetail.student.id);
+    } catch (err: any) {
+      alert(`Failed to delete advance balance: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setDeletingPaymentId(null);
+    }
+  };
+
+  // Super Admin ONLY: Delete ALL unallocated advance balance for this student (leaves allocated fees untouched)
+  const handleDeleteAllUnallocatedAdvance = async () => {
+    if (!isSuperAdmin || !selectedStudentDetail) {
+      alert('Access Restricted: Only Super Admin can delete unallocated advance amounts.');
+      return;
+    }
+
+    const available = Number(selectedStudentDetail.advanceSummary?.availableBalance || 0);
+    const utilized = Number(selectedStudentDetail.advanceSummary?.totalUtilized || 0);
+    if (available <= 0) {
+      alert('No unallocated advance balance available to delete.');
+      return;
+    }
+
+    const ok = window.confirm(
+      utilized > 0
+        ? `Are you sure you want to DELETE only the unallocated advance balance of ₹${available.toLocaleString()}?\n\nAlready allocated fees (₹${utilized.toLocaleString()}) will NOT be deleted and will remain untouched. This action is audited and cannot be undone.`
+        : `Are you sure you want to permanently DELETE the unallocated advance balance of ₹${available.toLocaleString()}?\n\nThis action is audited and cannot be undone.`,
+    );
+    if (!ok) return;
+
+    try {
+      setDeletingPaymentId('ALL_UNALLOCATED');
+      await ApiClient.fetch(
+        `/students/${selectedStudentDetail.student.id}/advances/unallocated`,
+        { method: 'DELETE' },
+      );
+      setSuccessMsg(
+        `Unallocated advance balance (₹${available.toLocaleString()}) deleted.${utilized > 0 ? ` Allocated fees (₹${utilized.toLocaleString()}) remain intact.` : ''
+        }`,
+      );
+      await reloadAll();
+      await handleOpenStudentDetail(selectedStudentDetail.student.id);
+    } catch (err: any) {
+      alert(`Failed to delete unallocated advance balance: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setDeletingPaymentId(null);
+    }
+  };
+
   // Delete Course Fee Rule
   const handleDeleteFeeConfig = async (configId: string, configName: string) => {
     if (!window.confirm(`Are you sure you want to delete fee rule "${configName}"? This action cannot be undone.`)) {
@@ -2777,10 +2867,10 @@ export default function FeesPage() {
       configForm.subjectTier === 'ALL'
         ? allCount
         : configForm.subjectTier === 'TWO_SUBJECTS'
-        ? twoCount
-        : configForm.subjectTier === 'SINGLE_SUBJECT'
-        ? oneCount
-        : customMatches;
+          ? twoCount
+          : configForm.subjectTier === 'SINGLE_SUBJECT'
+            ? oneCount
+            : customMatches;
 
     return {
       allSubjectsCount: allCount,
@@ -3006,11 +3096,10 @@ export default function FeesPage() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as any)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                    isActive
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${isActive
                       ? 'bg-white text-black shadow-2xs font-bold'
                       : 'text-neutral-600 hover:text-black hover:bg-white/60'
-                  }`}
+                    }`}
                 >
                   <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#FF8500]' : 'text-neutral-500'}`} />
                   <span>{tab.label}</span>
@@ -3305,13 +3394,12 @@ export default function FeesPage() {
                             <div className="flex items-center gap-2">
                               <div className="flex-1 h-1.5 bg-neutral-100 rounded-full overflow-hidden">
                                 <div
-                                  className={`h-full rounded-full transition-all ${
-                                    c.collectionRate >= 80
+                                  className={`h-full rounded-full transition-all ${c.collectionRate >= 80
                                       ? 'bg-emerald-500'
                                       : c.collectionRate >= 50
-                                      ? 'bg-[#FF8500]'
-                                      : 'bg-amber-500'
-                                  }`}
+                                        ? 'bg-[#FF8500]'
+                                        : 'bg-amber-500'
+                                    }`}
                                   style={{ width: `${Math.min(100, c.collectionRate)}%` }}
                                 />
                               </div>
@@ -3469,11 +3557,10 @@ export default function FeesPage() {
                     fetchPayments(cycle);
                     fetchInvoices(cycle);
                   }}
-                  className={`px-3 py-1.5 bg-white border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FF8500] cursor-pointer ${
-                    filterBillingCycle === getCurrentMonthBillingCycle()
+                  className={`px-3 py-1.5 bg-white border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FF8500] cursor-pointer ${filterBillingCycle === getCurrentMonthBillingCycle()
                       ? 'border-[#FF8500] text-neutral-900 bg-[#FFFBF5]'
                       : 'border-neutral-200 text-black'
-                  }`}
+                    }`}
                   title="Filter by Payment / Billing Cycle (Defaults to Current Month)"
                 >
                   <option value="">All Payment / Billing Cycles</option>
@@ -3630,10 +3717,10 @@ export default function FeesPage() {
                                     displayStatus === 'PAID'
                                       ? 'success'
                                       : displayStatus === 'PARTIAL'
-                                      ? 'warning'
-                                      : displayStatus === 'SKIPPED'
-                                      ? 'neutral'
-                                      : 'error'
+                                        ? 'warning'
+                                        : displayStatus === 'SKIPPED'
+                                          ? 'neutral'
+                                          : 'error'
                                   }
                                 >
                                   {displayStatus}
@@ -3691,9 +3778,8 @@ export default function FeesPage() {
                                   className="w-8 h-8 rounded-lg border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 inline-flex items-center justify-center transition cursor-pointer disabled:opacity-50 shadow-2xs"
                                 >
                                   <RotateCcw
-                                    className={`w-3.5 h-3.5 ${
-                                      restoringSkipId === account.id ? 'animate-spin' : ''
-                                    }`}
+                                    className={`w-3.5 h-3.5 ${restoringSkipId === account.id ? 'animate-spin' : ''
+                                      }`}
                                   />
                                 </button>
                               ) : (
@@ -3816,10 +3902,10 @@ export default function FeesPage() {
                                   (cfg.subject
                                     ? 'SINGLE_SUBJECT'
                                     : cfg.name?.toLowerCase().includes('2 subject') || cfg.name?.toLowerCase().includes('2 course')
-                                    ? 'TWO_SUBJECTS'
-                                    : cfg.name?.toLowerCase().includes('1 subject') || cfg.name?.toLowerCase().includes('1 course')
-                                    ? 'SINGLE_SUBJECT'
-                                    : 'ALL');
+                                      ? 'TWO_SUBJECTS'
+                                      : cfg.name?.toLowerCase().includes('1 subject') || cfg.name?.toLowerCase().includes('1 course')
+                                        ? 'SINGLE_SUBJECT'
+                                        : 'ALL');
 
                                 if (tier === 'TWO_SUBJECTS') {
                                   return (
@@ -4057,8 +4143,8 @@ export default function FeesPage() {
                                 inv.status === 'PAID'
                                   ? 'success'
                                   : inv.status === 'PARTIAL'
-                                  ? 'warning'
-                                  : 'error'
+                                    ? 'warning'
+                                    : 'error'
                               }
                             >
                               {inv.status}
@@ -4701,48 +4787,48 @@ export default function FeesPage() {
                       defaultPct: number;
                       required?: boolean;
                     }> = [
-                      {
-                        key: 'allSubjects',
-                        label: 'Tier 1: All Subjects',
-                        badge: 'Full Bundle',
-                        badgeClass: 'bg-emerald-50 text-emerald-700',
-                        description: 'Payout when student takes all subjects in standard',
-                        typeField: 'allSubjectsType',
-                        valueField: 'allSubjectsValue',
-                        feeAmount: previewAllFee,
-                        placeholderFixed: 'e.g. 112',
-                        placeholderPct: 'e.g. 25',
-                        defaultPct: 25,
-                        required: true,
-                      },
-                      {
-                        key: 'twoSubjects',
-                        label: 'Tier 2: Two Subjects',
-                        badge: '2-Sub Combo',
-                        badgeClass: 'bg-blue-50 text-blue-700',
-                        description: 'Payout when student enrolls in exactly 2 subjects',
-                        typeField: 'twoSubjectsType',
-                        valueField: 'twoSubjectsValue',
-                        feeAmount: previewTwoFee,
-                        placeholderFixed: 'e.g. 255',
-                        placeholderPct: 'e.g. 35',
-                        defaultPct: 35,
-                      },
-                      {
-                        key: 'singleSubject',
-                        label: 'Tier 3: Single Subject',
-                        badge: 'Individual Sub',
-                        badgeClass: 'bg-purple-50 text-purple-700',
-                        description: 'Payout when student enrolls in 1 individual subject',
-                        typeField: 'singleSubjectType',
-                        valueField: 'singleSubjectValue',
-                        feeAmount: previewSingleFee,
-                        placeholderFixed: 'e.g. 66',
-                        placeholderPct: 'e.g. 70',
-                        defaultPct: 70,
-                        required: true,
-                      },
-                    ];
+                        {
+                          key: 'allSubjects',
+                          label: 'Tier 1: All Subjects',
+                          badge: 'Full Bundle',
+                          badgeClass: 'bg-emerald-50 text-emerald-700',
+                          description: 'Payout when student takes all subjects in standard',
+                          typeField: 'allSubjectsType',
+                          valueField: 'allSubjectsValue',
+                          feeAmount: previewAllFee,
+                          placeholderFixed: 'e.g. 112',
+                          placeholderPct: 'e.g. 25',
+                          defaultPct: 25,
+                          required: true,
+                        },
+                        {
+                          key: 'twoSubjects',
+                          label: 'Tier 2: Two Subjects',
+                          badge: '2-Sub Combo',
+                          badgeClass: 'bg-blue-50 text-blue-700',
+                          description: 'Payout when student enrolls in exactly 2 subjects',
+                          typeField: 'twoSubjectsType',
+                          valueField: 'twoSubjectsValue',
+                          feeAmount: previewTwoFee,
+                          placeholderFixed: 'e.g. 255',
+                          placeholderPct: 'e.g. 35',
+                          defaultPct: 35,
+                        },
+                        {
+                          key: 'singleSubject',
+                          label: 'Tier 3: Single Subject',
+                          badge: 'Individual Sub',
+                          badgeClass: 'bg-purple-50 text-purple-700',
+                          description: 'Payout when student enrolls in 1 individual subject',
+                          typeField: 'singleSubjectType',
+                          valueField: 'singleSubjectValue',
+                          feeAmount: previewSingleFee,
+                          placeholderFixed: 'e.g. 66',
+                          placeholderPct: 'e.g. 70',
+                          defaultPct: 70,
+                          required: true,
+                        },
+                      ];
 
                     const allSamePct =
                       staffPayRuleForm.settlement.allSubjectsType === 'PERCENTAGE' &&
@@ -4791,22 +4877,20 @@ export default function FeesPage() {
                               <button
                                 type="button"
                                 onClick={() => applyAllTiersType('FIXED_AMOUNT')}
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                                  !allSamePct
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${!allSamePct
                                     ? 'bg-white text-neutral-900 shadow-2xs'
                                     : 'text-neutral-600 hover:text-black'
-                                }`}
+                                  }`}
                               >
                                 Fixed (₹)
                               </button>
                               <button
                                 type="button"
                                 onClick={() => applyAllTiersType('PERCENTAGE')}
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                                  allSamePct
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${allSamePct
                                     ? 'bg-white text-[#CC6B00] shadow-2xs'
                                     : 'text-neutral-600 hover:text-black'
-                                }`}
+                                  }`}
                               >
                                 Percentage (%)
                               </button>
@@ -4849,11 +4933,10 @@ export default function FeesPage() {
                                         },
                                       }))
                                     }
-                                    className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                                      !isPct
+                                    className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${!isPct
                                         ? 'bg-white text-neutral-900 shadow-2xs'
                                         : 'text-neutral-500 hover:text-black'
-                                    }`}
+                                      }`}
                                   >
                                     Fixed (₹)
                                   </button>
@@ -4873,11 +4956,10 @@ export default function FeesPage() {
                                         },
                                       }))
                                     }
-                                    className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                                      isPct
+                                    className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${isPct
                                         ? 'bg-white text-[#CC6B00] shadow-2xs'
                                         : 'text-neutral-500 hover:text-black'
-                                    }`}
+                                      }`}
                                   >
                                     Percentage (%)
                                   </button>
@@ -4909,9 +4991,8 @@ export default function FeesPage() {
                                       }));
                                     }}
                                     placeholder={isPct ? tier.placeholderPct : tier.placeholderFixed}
-                                    className={`w-full ${
-                                      isPct ? 'pl-3 pr-7' : 'pl-6 pr-3'
-                                    } py-1.5 text-xs font-mono font-bold bg-neutral-50 border border-neutral-300 rounded-lg text-black focus:outline-none focus:border-[#FF8500]`}
+                                    className={`w-full ${isPct ? 'pl-3 pr-7' : 'pl-6 pr-3'
+                                      } py-1.5 text-xs font-mono font-bold bg-neutral-50 border border-neutral-300 rounded-lg text-black focus:outline-none focus:border-[#FF8500]`}
                                     required={tier.required}
                                   />
                                   {isPct && (
@@ -4964,51 +5045,49 @@ export default function FeesPage() {
                         {(staffPayRuleForm.settlement.allSubjectsType === 'PERCENTAGE' ||
                           staffPayRuleForm.settlement.twoSubjectsType === 'PERCENTAGE' ||
                           staffPayRuleForm.settlement.singleSubjectType === 'PERCENTAGE') && (
-                          <div className="p-2.5 bg-white rounded-lg border border-[#FF8500]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div>
-                              <span className="text-xs font-bold text-neutral-900 block">
-                                Percentage (%) Calculation Basis
-                              </span>
-                              <span className="text-[11px] text-neutral-500">
-                                Choose whether % applies to the student&apos;s actual paid amount (recommended for 10-day / low-fee students) or billed course fee.
-                              </span>
+                            <div className="p-2.5 bg-white rounded-lg border border-[#FF8500]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div>
+                                <span className="text-xs font-bold text-neutral-900 block">
+                                  Percentage (%) Calculation Basis
+                                </span>
+                                <span className="text-[11px] text-neutral-500">
+                                  Choose whether % applies to the student&apos;s actual paid amount (recommended for 10-day / low-fee students) or billed course fee.
+                                </span>
+                              </div>
+                              <div className="inline-flex items-center bg-neutral-100 p-0.5 rounded-lg shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setStaffPayRuleForm((prev) => ({
+                                      ...prev,
+                                      settlement: { ...prev.settlement, percentageBasis: 'PAID_AMOUNT' },
+                                    }))
+                                  }
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${staffPayRuleForm.settlement.percentageBasis !== 'BILLED_AMOUNT'
+                                      ? 'bg-white text-[#CC6B00] shadow-2xs'
+                                      : 'text-neutral-600 hover:text-black'
+                                    }`}
+                                >
+                                  Actual Paid Fee (₹)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setStaffPayRuleForm((prev) => ({
+                                      ...prev,
+                                      settlement: { ...prev.settlement, percentageBasis: 'BILLED_AMOUNT' },
+                                    }))
+                                  }
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${staffPayRuleForm.settlement.percentageBasis === 'BILLED_AMOUNT'
+                                      ? 'bg-white text-neutral-900 shadow-2xs'
+                                      : 'text-neutral-600 hover:text-black'
+                                    }`}
+                                >
+                                  Billed / Course Fee
+                                </button>
+                              </div>
                             </div>
-                            <div className="inline-flex items-center bg-neutral-100 p-0.5 rounded-lg shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setStaffPayRuleForm((prev) => ({
-                                    ...prev,
-                                    settlement: { ...prev.settlement, percentageBasis: 'PAID_AMOUNT' },
-                                  }))
-                                }
-                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                                  staffPayRuleForm.settlement.percentageBasis !== 'BILLED_AMOUNT'
-                                    ? 'bg-white text-[#CC6B00] shadow-2xs'
-                                    : 'text-neutral-600 hover:text-black'
-                                }`}
-                              >
-                                Actual Paid Fee (₹)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setStaffPayRuleForm((prev) => ({
-                                    ...prev,
-                                    settlement: { ...prev.settlement, percentageBasis: 'BILLED_AMOUNT' },
-                                  }))
-                                }
-                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                                  staffPayRuleForm.settlement.percentageBasis === 'BILLED_AMOUNT'
-                                    ? 'bg-white text-neutral-900 shadow-2xs'
-                                    : 'text-neutral-600 hover:text-black'
-                                }`}
-                              >
-                                Billed / Course Fee
-                              </button>
-                            </div>
-                          </div>
-                        )}
+                          )}
                       </div>
                     );
                   })()}
@@ -5221,19 +5300,17 @@ export default function FeesPage() {
                 <button
                   type="button"
                   onClick={() => setFacultyFilterCourseId('')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition shrink-0 flex items-center gap-1.5 cursor-pointer ${
-                    facultyFilterCourseId === ''
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition shrink-0 flex items-center gap-1.5 cursor-pointer ${facultyFilterCourseId === ''
                       ? 'bg-[#FF8500] text-white border-[#FF8500] shadow-2xs font-bold'
                       : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-300'
-                  }`}
+                    }`}
                 >
                   <span>All Standards</span>
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                      facultyFilterCourseId === ''
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${facultyFilterCourseId === ''
                         ? 'bg-white/20 text-white'
                         : 'bg-neutral-100 text-neutral-600'
-                    }`}
+                      }`}
                   >
                     {facultyAssignments.length}
                   </span>
@@ -5246,21 +5323,19 @@ export default function FeesPage() {
                       key={course.id}
                       type="button"
                       onClick={() => setFacultyFilterCourseId(isSelected ? '' : course.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition shrink-0 flex items-center gap-1.5 cursor-pointer ${
-                        isSelected
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition shrink-0 flex items-center gap-1.5 cursor-pointer ${isSelected
                           ? 'bg-[#FF8500] text-white border-[#FF8500] shadow-2xs font-bold'
                           : 'bg-white text-neutral-700 border-neutral-200 hover:border-[#FF8500]/50 hover:bg-[#FFF4E5]/40'
-                      }`}
+                        }`}
                     >
                       <span>{course.name}</span>
                       <span
-                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                          isSelected
+                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${isSelected
                             ? 'bg-white/20 text-white'
                             : ruleCount > 0
-                            ? 'bg-[#FFF4E5] text-[#CC6B00]'
-                            : 'bg-neutral-100 text-neutral-400'
-                        }`}
+                              ? 'bg-[#FFF4E5] text-[#CC6B00]'
+                              : 'bg-neutral-100 text-neutral-400'
+                          }`}
                       >
                         {ruleCount}
                       </span>
@@ -5337,25 +5412,25 @@ export default function FeesPage() {
                       );
                       const filteredByBatch = as.batch?.name
                         ? enrolledInCourse.filter((sa) =>
-                            sa.enrolledCourses?.some(
-                              (c) =>
-                                c.courseId === as.classId &&
-                                (c.batchName === as.batch.name || (c as any).batchId === as.batchId)
-                            )
+                          sa.enrolledCourses?.some(
+                            (c) =>
+                              c.courseId === as.classId &&
+                              (c.batchName === as.batch.name || (c as any).batchId === as.batchId)
                           )
+                        )
                         : enrolledInCourse;
 
                       const targetSubName = String(as.subject?.name || (typeof as.subjectName === 'string' ? as.subjectName : as.subjectName?.name) || '').trim().toLowerCase();
                       const filteredEligibleStudents = targetSubName
                         ? filteredByBatch.filter((sa) => {
-                            const courseEntries = (sa.enrolledCourses || []).filter((ec: any) => ec.courseId === as.classId);
-                            const distinctSubs = new Set(
-                              courseEntries
-                                .map((e: any) => String(typeof e?.subjectName === 'string' ? e.subjectName : e?.subjectName?.name || e?.subject?.name || '').trim().toLowerCase())
-                                .filter(Boolean),
-                            );
-                            return distinctSubs.size >= 3 || courseEntries.some((e: any) => !e?.subjectName) || distinctSubs.has(targetSubName);
-                          })
+                          const courseEntries = (sa.enrolledCourses || []).filter((ec: any) => ec.courseId === as.classId);
+                          const distinctSubs = new Set(
+                            courseEntries
+                              .map((e: any) => String(typeof e?.subjectName === 'string' ? e.subjectName : e?.subjectName?.name || e?.subject?.name || '').trim().toLowerCase())
+                              .filter(Boolean),
+                          );
+                          return distinctSubs.size >= 3 || courseEntries.some((e: any) => !e?.subjectName) || distinctSubs.has(targetSubName);
+                        })
                         : filteredByBatch;
 
                       let liveAllCount = 0;
@@ -5401,8 +5476,8 @@ export default function FeesPage() {
                         filteredEligibleStudents.length > 0
                           ? liveTierEntitlementSum
                           : parsed.mode === 'STUDENT_TIER_BASED'
-                          ? eligibleStudents * computeTierPayoutAmount(parsed.allSubjectsType, parsed.allSubjectsValue, allFee)
-                          : eligibleStudents * amountPerStudent;
+                            ? eligibleStudents * computeTierPayoutAmount(parsed.allSubjectsType, parsed.allSubjectsValue, allFee)
+                            : eligibleStudents * amountPerStudent;
 
                       const totalEntitlement =
                         assignmentSettlement?.totalEntitlement && assignmentSettlement.totalEntitlement > 0
@@ -5422,9 +5497,8 @@ export default function FeesPage() {
                           {/* Main Row */}
                           <tr
                             onClick={() => handleToggleExpandAssignment(as)}
-                            className={`transition-colors cursor-pointer ${
-                              isExpanded ? 'bg-orange-50/30' : 'hover:bg-neutral-50/70'
-                            }`}
+                            className={`transition-colors cursor-pointer ${isExpanded ? 'bg-orange-50/30' : 'hover:bg-neutral-50/70'
+                              }`}
                           >
                             {/* Column 1: Faculty & Assignment */}
                             <td className="py-3 px-4">
@@ -5551,11 +5625,10 @@ export default function FeesPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleToggleExpandAssignment(as)}
-                                  className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                                    isExpanded
+                                  className={`p-1.5 rounded-lg border transition cursor-pointer ${isExpanded
                                       ? 'border-[#FF8500] text-[#CC6B00] bg-[#FFF4E5]'
                                       : 'border-neutral-200 text-neutral-600 hover:text-black hover:bg-neutral-100'
-                                  }`}
+                                    }`}
                                   title={isExpanded ? 'Collapse breakdown' : 'Expand settlement breakdown'}
                                 >
                                   {isExpanded ? (
@@ -5689,13 +5762,12 @@ export default function FeesPage() {
                                                   </td>
                                                   <td className="py-2 px-3 text-center">
                                                     <span
-                                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                                        st.overallStatus === 'PAID'
+                                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${st.overallStatus === 'PAID'
                                                           ? 'bg-emerald-100 text-emerald-800'
                                                           : st.overallStatus === 'PARTIAL'
-                                                          ? 'bg-amber-100 text-amber-800'
-                                                          : 'bg-rose-100 text-rose-800'
-                                                      }`}
+                                                            ? 'bg-amber-100 text-amber-800'
+                                                            : 'bg-rose-100 text-rose-800'
+                                                        }`}
                                                     >
                                                       {(st.overallStatus as string) === 'OVERDUE'
                                                         ? 'UNPAID'
@@ -5728,11 +5800,10 @@ export default function FeesPage() {
                                       <button
                                         type="button"
                                         onClick={() => handleToggleStaffPayRuleActive(as)}
-                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                                          as.isActive !== false
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${as.isActive !== false
                                             ? 'border-neutral-200 text-neutral-600 hover:text-red-600 hover:bg-red-50'
                                             : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
-                                        }`}
+                                          }`}
                                       >
                                         <span>{as.isActive !== false ? 'Deactivate Rule' : 'Activate Rule'}</span>
                                       </button>
@@ -5806,18 +5877,16 @@ export default function FeesPage() {
                 <button
                   type="button"
                   onClick={() => setStudentModalTab('payments')}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    studentModalTab === 'payments'
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${studentModalTab === 'payments'
                       ? 'bg-[#FF8500] text-white shadow-sm'
                       : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-600'
-                  }`}
+                    }`}
                 >
                   <Receipt className="w-3.5 h-3.5" />
                   <span>Payment History & Proofs</span>
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                      studentModalTab === 'payments' ? 'bg-white/20 text-white' : 'bg-neutral-200 text-neutral-700'
-                    }`}
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentModalTab === 'payments' ? 'bg-white/20 text-white' : 'bg-neutral-200 text-neutral-700'
+                      }`}
                   >
                     {selectedStudentDetail.payments?.length || 0}
                   </span>
@@ -5826,20 +5895,38 @@ export default function FeesPage() {
                 <button
                   type="button"
                   onClick={() => setStudentModalTab('courses')}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    studentModalTab === 'courses'
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${studentModalTab === 'courses'
                       ? 'bg-[#FF8500] text-white shadow-sm'
                       : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-600'
-                  }`}
+                    }`}
                 >
                   <BookOpen className="w-3.5 h-3.5" />
                   <span>Course Invoices & Obligations</span>
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                      studentModalTab === 'courses' ? 'bg-white/20 text-white' : 'bg-neutral-200 text-neutral-700'
-                    }`}
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentModalTab === 'courses' ? 'bg-white/20 text-white' : 'bg-neutral-200 text-neutral-700'
+                      }`}
                   >
                     {selectedStudentDetail.courseFees.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStudentModalTab('advances')}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${studentModalTab === 'advances'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-600'
+                    }`}
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>Advance Amount Details</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${studentModalTab === 'advances' ? 'bg-white/20 text-white' : 'bg-neutral-200 text-neutral-700'
+                      }`}
+                  >
+                    {selectedStudentDetail.advanceSummary?.advances?.length ??
+                      selectedStudentDetail.advanceSummary?.advancesCount ??
+                      0}
                   </span>
                 </button>
               </div>
@@ -5859,246 +5946,275 @@ export default function FeesPage() {
                     selectedStudentDetail.payments.map((p) => {
                       const isAdvanceEntry = Boolean(p.isAdvanceAllocation || p.paymentMethod === 'ADVANCE_WALLET');
                       return (
-                      <div
-                        key={p.id}
-                        className={`p-4 rounded-xl border shadow-subtle transition space-y-3 ${
-                          isAdvanceEntry
-                            ? 'bg-emerald-50/30 border-emerald-200 hover:border-emerald-400'
-                            : 'bg-white border-neutral-200 hover:border-[#FF8500]/40'
-                        }`}
-                      >
-                        {/* Payment Card Header */}
-                        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-neutral-100 pb-2.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {isAdvanceEntry ? (
+                        <div
+                          key={p.id}
+                          className={`p-4 rounded-xl border shadow-subtle transition space-y-3 ${isAdvanceEntry
+                              ? 'bg-emerald-50/30 border-emerald-200 hover:border-emerald-400'
+                              : 'bg-white border-neutral-200 hover:border-[#FF8500]/40'
+                            }`}
+                        >
+                          {/* Payment Card Header */}
+                          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-neutral-100 pb-2.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {isAdvanceEntry ? (
+                                <span
+                                  className="font-mono font-bold text-xs text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-300 flex items-center gap-1.5"
+                                  title="Settled using existing Student Advance Credit"
+                                >
+                                  <Wallet className="w-3.5 h-3.5 text-emerald-700" />
+                                  <span>{p.receiptNumber}</span>
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => handleViewReceipt(p.id)}
+                                  className="font-mono font-bold text-xs text-[#CC6B00] hover:text-[#995000] bg-[#FFF4E5] px-2.5 py-1 rounded-lg border border-[#FFD199] hover:underline flex items-center gap-1.5 transition cursor-pointer"
+                                  title="Click to view and print official receipt"
+                                >
+                                  <Receipt className="w-3.5 h-3.5 text-[#FF8500]" />
+                                  <span>{p.receiptNumber}</span>
+                                </button>
+                              )}
+
+                              <span className="text-neutral-300 text-xs">•</span>
+
+                              <div className="flex items-center gap-1 text-xs text-neutral-500 font-mono">
+                                <Clock className="w-3.5 h-3.5 text-neutral-400" />
+                                <span>{formatDateTime12h(p.paidAt)}</span>
+                              </div>
+
+                              {p.cycle && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                                  <Calendar className="w-3 h-3 text-blue-500" />
+                                  {p.cycle}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 self-end sm:self-auto">
+                              <span className="text-sm font-bold font-mono text-emerald-700">
+                                ₹{p.amount.toLocaleString()}
+                              </span>
+
                               <span
-                                className="font-mono font-bold text-xs text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-300 flex items-center gap-1.5"
-                                title="Settled using existing Student Advance Credit"
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${isAdvanceEntry
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                    : p.paymentMethod === 'UPI'
+                                      ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                                      : p.paymentMethod === 'CASH'
+                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                        : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                  }`}
                               >
-                                <Wallet className="w-3.5 h-3.5 text-emerald-700" />
-                                <span>{p.receiptNumber}</span>
+                                {isAdvanceEntry && <Wallet className="w-3 h-3 text-emerald-700" />}
+                                {!isAdvanceEntry && p.paymentMethod === 'UPI' && <Smartphone className="w-3 h-3 text-purple-600" />}
+                                {!isAdvanceEntry && p.paymentMethod === 'CASH' && <Banknote className="w-3 h-3 text-emerald-600" />}
+                                {isAdvanceEntry
+                                  ? p.originalAdvanceMethod
+                                    ? `ADVANCE (${p.originalAdvanceMethod})`
+                                    : 'ADVANCE WALLET'
+                                  : p.paymentMethod}
                               </span>
-                            ) : (
-                              <button
-                                onClick={() => handleViewReceipt(p.id)}
-                                className="font-mono font-bold text-xs text-[#CC6B00] hover:text-[#995000] bg-[#FFF4E5] px-2.5 py-1 rounded-lg border border-[#FFD199] hover:underline flex items-center gap-1.5 transition cursor-pointer"
-                                title="Click to view and print official receipt"
-                              >
-                                <Receipt className="w-3.5 h-3.5 text-[#FF8500]" />
-                                <span>{p.receiptNumber}</span>
-                              </button>
-                            )}
 
-                            <span className="text-neutral-300 text-xs">•</span>
+                              <Badge variant={p.status === 'COMPLETED' ? 'success' : 'error'}>
+                                {isAdvanceEntry ? 'ADVANCE APPLIED' : p.status}
+                              </Badge>
 
-                            <div className="flex items-center gap-1 text-xs text-neutral-500 font-mono">
-                              <Clock className="w-3.5 h-3.5 text-neutral-400" />
-                              <span>{formatDateTime12h(p.paidAt)}</span>
-                            </div>
+                              {isSuperAdmin && isAdvanceEntry && (
+                                <span
+                                  className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-neutral-100 text-neutral-500 border border-neutral-200 ml-1"
+                                  title="Allocated advance fees cannot be deleted"
+                                >
+                                  Locked
+                                </span>
+                              )}
 
-                            {p.cycle && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                                <Calendar className="w-3 h-3 text-blue-500" />
-                                {p.cycle}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2 self-end sm:self-auto">
-                            <span className="text-sm font-bold font-mono text-emerald-700">
-                              ₹{p.amount.toLocaleString()}
-                            </span>
-
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
-                                isAdvanceEntry
-                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                  : p.paymentMethod === 'UPI'
-                                  ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                  : p.paymentMethod === 'CASH'
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                              }`}
-                            >
-                              {isAdvanceEntry && <Wallet className="w-3 h-3 text-emerald-700" />}
-                              {!isAdvanceEntry && p.paymentMethod === 'UPI' && <Smartphone className="w-3 h-3 text-purple-600" />}
-                              {!isAdvanceEntry && p.paymentMethod === 'CASH' && <Banknote className="w-3 h-3 text-emerald-600" />}
-                              {isAdvanceEntry
-                                ? p.originalAdvanceMethod
-                                  ? `ADVANCE (${p.originalAdvanceMethod})`
-                                  : 'ADVANCE WALLET'
-                                : p.paymentMethod}
-                            </span>
-
-                            <Badge variant={p.status === 'COMPLETED' ? 'success' : 'error'}>
-                              {isAdvanceEntry ? 'ADVANCE APPLIED' : p.status}
-                            </Badge>
-
-                            {isSuperAdmin && !isAdvanceEntry && (
-                              <div className="flex items-center gap-1 ml-1">
-                                {p.status !== 'REVERSED' && (
+                              {isSuperAdmin && !isAdvanceEntry && (
+                                <div className="flex items-center gap-1 ml-1">
+                                  {p.status !== 'REVERSED' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenEditPayment({
+                                          id: p.id,
+                                          receiptNumber: p.receiptNumber,
+                                          studentName: selectedStudentDetail.student.name,
+                                          amount: p.amount,
+                                          paymentMethod: p.paymentMethod,
+                                          cycle: p.cycle,
+                                          paidAt: p.paidAt,
+                                          reference: p.reference,
+                                          notes: p.notes,
+                                          status: p.status,
+                                        })
+                                      }
+                                      className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-600 hover:text-[#FF8500] hover:border-[#FF8500] hover:bg-orange-50 transition cursor-pointer"
+                                      title={`Edit payment ${p.receiptNumber} (Super Admin Only)`}
+                                      aria-label={`Edit payment ${p.receiptNumber}`}
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleOpenEditPayment({
-                                        id: p.id,
-                                        receiptNumber: p.receiptNumber,
-                                        studentName: selectedStudentDetail.student.name,
-                                        amount: p.amount,
-                                        paymentMethod: p.paymentMethod,
-                                        cycle: p.cycle,
-                                        paidAt: p.paidAt,
-                                        reference: p.reference,
-                                        notes: p.notes,
-                                        status: p.status,
-                                      })
+                                      handleDeletePayment(p.id, p.receiptNumber, p.amount)
                                     }
-                                    className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-600 hover:text-[#FF8500] hover:border-[#FF8500] hover:bg-orange-50 transition cursor-pointer"
-                                    title={`Edit payment ${p.receiptNumber} (Super Admin Only)`}
-                                    aria-label={`Edit payment ${p.receiptNumber}`}
+                                    disabled={deletingPaymentId === p.id}
+                                    className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-500 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition cursor-pointer disabled:opacity-50"
+                                    title={`Delete payment ${p.receiptNumber} (Super Admin Only)`}
+                                    aria-label={`Delete payment ${p.receiptNumber}`}
                                   >
-                                    <Pencil className="w-3.5 h-3.5" />
+                                    <Trash2 className="w-3.5 h-3.5" />
                                   </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Transaction Reference & Proof Details Grid */}
+                          {isAdvanceEntry ? (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                              <div className="p-2.5 rounded-lg bg-white border border-emerald-200/80 space-y-1">
+                                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
+                                  Advance Credit Source & Reference
+                                </span>
+                                <div className="font-mono text-xs font-semibold text-neutral-800">
+                                  Receipt: {p.receiptNumber}
+                                  {p.originalAdvanceMethod ? ` • Paid via ${p.originalAdvanceMethod}` : ''}
+                                </div>
+                                {p.advanceCollectedDate && (
+                                  <div className="text-[11px] text-neutral-500">
+                                    Advance Deposited: {formatDateTime12h(p.advanceCollectedDate)}
+                                  </div>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleDeletePayment(p.id, p.receiptNumber, p.amount)
-                                  }
-                                  disabled={deletingPaymentId === p.id}
-                                  className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-500 hover:text-red-600 hover:border-red-300 hover:bg-red-50 transition cursor-pointer disabled:opacity-50"
-                                  title={`Delete payment ${p.receiptNumber} (Super Admin Only)`}
-                                  aria-label={`Delete payment ${p.receiptNumber}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {p.reference && (
+                                  <div className="text-[11px] text-neutral-600 font-mono">
+                                    UTR / Ref: {p.reference}
+                                  </div>
+                                )}
                               </div>
-                            )}
-                          </div>
-                        </div>
 
-                        {/* Transaction Reference & Proof Details Grid */}
-                        {isAdvanceEntry ? (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                            <div className="p-2.5 rounded-lg bg-white border border-emerald-200/80 space-y-1">
-                              <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-                                Advance Credit Source & Reference
-                              </span>
-                              <div className="font-mono text-xs font-semibold text-neutral-800">
-                                Receipt: {p.receiptNumber}
-                                {p.originalAdvanceMethod ? ` • Paid via ${p.originalAdvanceMethod}` : ''}
-                              </div>
-                              {p.advanceCollectedDate && (
-                                <div className="text-[11px] text-neutral-500">
-                                  Advance Deposited: {formatDateTime12h(p.advanceCollectedDate)}
-                                </div>
-                              )}
-                              {p.reference && (
-                                <div className="text-[11px] text-neutral-600 font-mono">
-                                  UTR / Ref: {p.reference}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="p-2.5 rounded-lg bg-white border border-emerald-200/80 space-y-1">
-                              <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-                                Settlement Audit Details
-                              </span>
-                              <div className="flex items-center gap-1.5 text-emerald-700 font-semibold">
-                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                <span>Deducted from Student Advance Wallet</span>
-                              </div>
-                              {p.notes && (
-                                <div className="text-[11px] text-neutral-600 break-words">
-                                  {p.notes}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                          {/* Box 1: Transaction Number / Reference with 1-Click Copy */}
-                          <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200/80 space-y-1">
-                            <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-wider block">
-                              Transaction Number / UTR Reference
-                            </span>
-                            {p.reference ? (
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono text-xs font-semibold text-neutral-800 break-all select-all">
-                                  {p.reference}
+                              <div className="p-2.5 rounded-lg bg-white border border-emerald-200/80 space-y-1">
+                                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
+                                  Settlement Audit Details
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyReference(p.reference || '', p.id)}
-                                  className="shrink-0 p-1.5 rounded hover:bg-neutral-200 text-neutral-500 hover:text-black transition cursor-pointer"
-                                  title="Copy transaction number / reference"
-                                >
-                                  {copiedRefId === p.id ? (
-                                    <span className="text-[10px] text-green-600 font-bold flex items-center gap-0.5">
-                                      <Check className="w-3 h-3 text-green-600" /> Copied!
-                                    </span>
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="text-neutral-400 italic">No reference / UTR provided (Direct Collection)</span>
-                            )}
-                          </div>
-
-                          {/* Box 2: Payment Proof Attachment */}
-                          <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200/80 space-y-1.5">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-wider block">
-                                Payment Proof Document
-                              </span>
-                              {p.hasRealProof && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200">
-                                  <Shield className="w-3 h-3 text-blue-600" /> S3 Encrypted
-                                </span>
-                              )}
-                            </div>
-                            {p.proofName ? (
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <Paperclip className="w-3.5 h-3.5 text-neutral-600 shrink-0" />
-                                  <span className="font-medium text-neutral-800 truncate text-xs" title={p.proofName}>
-                                    {p.proofName}
-                                  </span>
-                                  {p.proofSize && (
-                                    <span className="text-[10px] text-neutral-400 font-mono shrink-0">
-                                      ({p.proofSize})
-                                    </span>
-                                  )}
+                                <div className="flex items-center gap-1.5 text-emerald-700 font-semibold">
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Deducted from Student Advance Wallet</span>
                                 </div>
-                                {p.hasRealProof || p.proofObjectKey ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleOpenProofDocument(p.id, {
-                                        receiptNumber: p.receiptNumber,
-                                        fileName: p.proofName || p.proofFileName || 'Payment Proof Document',
-                                        fileSize: p.proofSize || undefined,
-                                        mimeType: p.proofMimeType || undefined,
-                                      })
-                                    }
-                                    disabled={loadingProofUrl === p.id}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#FF8500] hover:bg-[#e07500] text-white shadow-2xs transition cursor-pointer shrink-0 disabled:opacity-50"
-                                    title="Open secure verified proof file from AWS S3"
-                                  >
-                                    {loadingProofUrl === p.id ? (
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                    ) : (
-                                      <ExternalLink className="w-3 h-3" />
-                                    )}
-                                    <span>View Proof</span>
-                                  </button>
+                                {p.notes && (
+                                  <div className="text-[11px] text-neutral-600 break-words">
+                                    {p.notes}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                              {/* Box 1: Transaction Number / Reference with 1-Click Copy */}
+                              <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200/80 space-y-1">
+                                <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-wider block">
+                                  Transaction Number / UTR Reference
+                                </span>
+                                {p.reference ? (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono text-xs font-semibold text-neutral-800 break-all select-all">
+                                      {p.reference}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyReference(p.reference || '', p.id)}
+                                      className="shrink-0 p-1.5 rounded hover:bg-neutral-200 text-neutral-500 hover:text-black transition cursor-pointer"
+                                      title="Copy transaction number / reference"
+                                    >
+                                      {copiedRefId === p.id ? (
+                                        <span className="text-[10px] text-green-600 font-bold flex items-center gap-0.5">
+                                          <Check className="w-3 h-3 text-green-600" /> Copied!
+                                        </span>
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
                                 ) : (
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-neutral-100 text-neutral-600 border border-neutral-200">
-                                      Legacy Note
+                                  <span className="text-neutral-400 italic">No reference / UTR provided (Direct Collection)</span>
+                                )}
+                              </div>
+
+                              {/* Box 2: Payment Proof Attachment */}
+                              <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200/80 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-wider block">
+                                    Payment Proof Document
+                                  </span>
+                                  {p.hasRealProof && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200">
+                                      <Shield className="w-3 h-3 text-blue-600" /> S3 Encrypted
                                     </span>
+                                  )}
+                                </div>
+                                {p.proofName ? (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <Paperclip className="w-3.5 h-3.5 text-neutral-600 shrink-0" />
+                                      <span className="font-medium text-neutral-800 truncate text-xs" title={p.proofName}>
+                                        {p.proofName}
+                                      </span>
+                                      {p.proofSize && (
+                                        <span className="text-[10px] text-neutral-400 font-mono shrink-0">
+                                          ({p.proofSize})
+                                        </span>
+                                      )}
+                                    </div>
+                                    {p.hasRealProof || p.proofObjectKey ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenProofDocument(p.id, {
+                                            receiptNumber: p.receiptNumber,
+                                            fileName: p.proofName || p.proofFileName || 'Payment Proof Document',
+                                            fileSize: p.proofSize || undefined,
+                                            mimeType: p.proofMimeType || undefined,
+                                          })
+                                        }
+                                        disabled={loadingProofUrl === p.id}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#FF8500] hover:bg-[#e07500] text-white shadow-2xs transition cursor-pointer shrink-0 disabled:opacity-50"
+                                        title="Open secure verified proof file from AWS S3"
+                                      >
+                                        {loadingProofUrl === p.id ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <ExternalLink className="w-3 h-3" />
+                                        )}
+                                        <span>View Proof</span>
+                                      </button>
+                                    ) : (
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-neutral-100 text-neutral-600 border border-neutral-200">
+                                          Legacy Note
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleOpenAttachProof({
+                                              id: p.id,
+                                              receiptNumber: p.receiptNumber,
+                                              studentName: selectedStudentDetail.student.name,
+                                              amount: p.amount,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border border-neutral-300 transition cursor-pointer"
+                                          title="Upload and encrypt proof file in AWS S3"
+                                        >
+                                          <Upload className="w-3 h-3" />
+                                          <span>Upload Proof</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-neutral-400 italic text-xs">No proof file attached</span>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -6109,62 +6225,40 @@ export default function FeesPage() {
                                           amount: p.amount,
                                         })
                                       }
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border border-neutral-300 transition cursor-pointer"
-                                      title="Upload and encrypt proof file in AWS S3"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border border-neutral-300 transition cursor-pointer shrink-0"
+                                      title="Attach proof file to S3"
                                     >
                                       <Upload className="w-3 h-3" />
-                                      <span>Upload Proof</span>
+                                      <span>Attach Proof</span>
                                     </button>
                                   </div>
                                 )}
                               </div>
-                            ) : (
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-neutral-400 italic text-xs">No proof file attached</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleOpenAttachProof({
-                                      id: p.id,
-                                      receiptNumber: p.receiptNumber,
-                                      studentName: selectedStudentDetail.student.name,
-                                      amount: p.amount,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border border-neutral-300 transition cursor-pointer shrink-0"
-                                  title="Attach proof file to S3"
-                                >
-                                  <Upload className="w-3 h-3" />
-                                  <span>Attach Proof</span>
-                                </button>
+                            </div>
+                          )}
+
+                          {/* Staff & Allocations Row */}
+                          <div className="pt-2 border-t border-neutral-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[11px] text-neutral-500">
+                            <div>
+                              {isAdvanceEntry ? 'Applied by: ' : 'Recorded by: '}
+                              <span className="font-semibold text-neutral-700">{p.recordedBy}</span>
+                            </div>
+
+                            {p.allocations && p.allocations.length > 0 && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-neutral-400">Allocated to:</span>
+                                {p.allocations.map((alloc) => (
+                                  <span
+                                    key={alloc.allocationId}
+                                    className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 font-mono text-[10px] border border-neutral-200"
+                                  >
+                                    {alloc.courseName || 'Course'}{alloc.subjectName ? ` (${alloc.subjectName})` : ''}: <strong>₹{alloc.allocatedAmount.toLocaleString()}</strong>
+                                  </span>
+                                ))}
                               </div>
                             )}
                           </div>
                         </div>
-                        )}
-
-                        {/* Staff & Allocations Row */}
-                        <div className="pt-2 border-t border-neutral-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[11px] text-neutral-500">
-                          <div>
-                            {isAdvanceEntry ? 'Applied by: ' : 'Recorded by: '}
-                            <span className="font-semibold text-neutral-700">{p.recordedBy}</span>
-                          </div>
-
-                          {p.allocations && p.allocations.length > 0 && (
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-neutral-400">Allocated to:</span>
-                              {p.allocations.map((alloc) => (
-                                <span
-                                  key={alloc.allocationId}
-                                  className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 font-mono text-[10px] border border-neutral-200"
-                                >
-                                  {alloc.courseName || 'Course'}{alloc.subjectName ? ` (${alloc.subjectName})` : ''}: <strong>₹{alloc.allocatedAmount.toLocaleString()}</strong>
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
                       );
                     })
                   )}
@@ -6206,8 +6300,8 @@ export default function FeesPage() {
                                 course.status === 'PAID'
                                   ? 'success'
                                   : course.status === 'PARTIAL'
-                                  ? 'warning'
-                                  : 'error'
+                                    ? 'warning'
+                                    : 'error'
                               }
                             >
                               {course.status}
@@ -6342,6 +6436,14 @@ export default function FeesPage() {
                                     <strong className="font-mono text-black">
                                       ₹{alloc.allocatedAmount.toLocaleString()}
                                     </strong>
+                                    {isSuperAdmin && alloc.isAdvanceAllocation && (
+                                      <span
+                                        className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-neutral-100 text-neutral-500 border border-neutral-200"
+                                        title="Allocated advance fees cannot be deleted"
+                                      >
+                                        Locked
+                                      </span>
+                                    )}
                                     {isSuperAdmin && !alloc.isAdvanceAllocation && (
                                       <div className="flex items-center gap-1">
                                         {(() => {
@@ -6402,6 +6504,154 @@ export default function FeesPage() {
                         )}
                       </div>
                     ))
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: ADVANCE AMOUNT DETAILS (Super Admin Delete Only) */}
+              {studentModalTab === 'advances' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200">
+                      <span className="text-[10px] font-semibold uppercase text-neutral-500 block">
+                        Total Advance Collected
+                      </span>
+                      <div className="text-base font-bold font-mono text-neutral-900 mt-0.5">
+                        ₹{(selectedStudentDetail.advanceSummary?.totalCollected || 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200">
+                      <span className="text-[10px] font-semibold uppercase text-neutral-500 block">
+                        Advance Utilized
+                      </span>
+                      <div className="text-base font-bold font-mono text-blue-700 mt-0.5">
+                        ₹{(selectedStudentDetail.advanceSummary?.totalUtilized || 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
+                      <span className="text-[10px] font-semibold uppercase text-emerald-800 block">
+                        Available Advance Balance (Unallocated)
+                      </span>
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <div className="text-base font-extrabold font-mono text-emerald-700">
+                          ₹{(selectedStudentDetail.advanceSummary?.availableBalance || 0).toLocaleString()}
+                        </div>
+                        {isSuperAdmin && (selectedStudentDetail.advanceSummary?.availableBalance || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleDeleteAllUnallocatedAdvance}
+                            disabled={deletingPaymentId === 'ALL_UNALLOCATED'}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-white text-red-600 border border-red-200 hover:bg-red-50 hover:border-red-300 transition cursor-pointer disabled:opacity-50"
+                            title="Delete only the unallocated advance balance (Super Admin Only)"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete Unallocated</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {!selectedStudentDetail.advanceSummary?.advances ||
+                    selectedStudentDetail.advanceSummary.advances.length === 0 ? (
+                    <div className="p-8 text-center text-neutral-400 bg-neutral-50 rounded-xl border border-neutral-200">
+                      <Wallet className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
+                      <p className="font-semibold text-neutral-600">
+                        No advance deposits recorded for this student yet.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-600">
+                          Recorded Advance Deposits ({selectedStudentDetail.advanceSummary.advances.length})
+                        </span>
+                        {isSuperAdmin && (
+                          <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
+                            Super Admin Delete Access
+                          </span>
+                        )}
+                      </div>
+
+                      {selectedStudentDetail.advanceSummary.advances.map((adv) => (
+                        <div
+                          key={adv.id}
+                          className="p-3.5 rounded-xl border border-neutral-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                {adv.receiptNumber}
+                              </span>
+                              <span className="font-mono text-sm font-extrabold text-neutral-900">
+                                ₹{Number(adv.amount || 0).toLocaleString()}
+                              </span>
+                              <span className="text-[11px] font-semibold text-neutral-600 bg-neutral-100 px-2 py-0.5 rounded">
+                                {adv.paymentMethod}
+                              </span>
+                              <span className="text-[11px] text-neutral-500 font-mono">
+                                {formatDateTime12h(adv.paymentDate)}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-500">
+                              <span>
+                                Utilized:{' '}
+                                <strong className="font-mono text-blue-700">
+                                  ₹{Number(adv.utilizedAmount || 0).toLocaleString()}
+                                </strong>
+                              </span>
+                              <span>
+                                Available:{' '}
+                                <strong className="font-mono text-emerald-700">
+                                  ₹{Number(adv.availableBalance || 0).toLocaleString()}
+                                </strong>
+                              </span>
+                              {adv.recordedByName && (
+                                <span>Recorded by: {adv.recordedByName}</span>
+                              )}
+                              {adv.reference && (
+                                <span className="font-mono">Ref: {adv.reference}</span>
+                              )}
+                            </div>
+
+                            {adv.notes && (
+                              <p className="text-[11px] text-neutral-500 italic">{adv.notes}</p>
+                            )}
+                          </div>
+
+                          {isSuperAdmin &&
+                            (Number(adv.availableBalance || 0) > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleDeleteAdvanceDeposit(
+                                    adv.id,
+                                    adv.receiptNumber,
+                                    Number(adv.amount || 0),
+                                    Number(adv.utilizedAmount || 0),
+                                    Number(adv.availableBalance || 0),
+                                  )
+                                }
+                                disabled={deletingPaymentId === adv.id}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 hover:border-red-300 text-[11px] font-bold transition cursor-pointer disabled:opacity-50 shrink-0 self-end sm:self-center"
+                                title={`Delete only unallocated amount ₹${Number(adv.availableBalance || 0).toLocaleString()} from ${adv.receiptNumber} (Super Admin Only)`}
+                                aria-label={`Delete unallocated advance ${adv.receiptNumber}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Unallocated ₹{Number(adv.availableBalance || 0).toLocaleString()}</span>
+                              </button>
+                            ) : (
+                              <span
+                                className="inline-flex items-center px-2 py-1 rounded-lg text-[10px] font-semibold bg-neutral-100 text-neutral-500 border border-neutral-200 shrink-0 self-end sm:self-center"
+                                title="Fully allocated to fees — cannot be deleted"
+                              >
+                                Fully Allocated
+                              </span>
+                            ))}
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
@@ -6545,8 +6795,8 @@ export default function FeesPage() {
                             remStatus === 'UNPAID'
                               ? 'error'
                               : remStatus === 'PAID'
-                              ? 'success'
-                              : 'warning'
+                                ? 'success'
+                                : 'warning'
                           }
                         >
                           {remStatus}
@@ -6586,33 +6836,30 @@ export default function FeesPage() {
                     <button
                       type="button"
                       onClick={() => handleToneChange('GENTLE')}
-                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${
-                        reminderTone === 'GENTLE'
+                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${reminderTone === 'GENTLE'
                           ? 'bg-white text-black shadow-xs'
                           : 'text-neutral-600 hover:text-black'
-                      }`}
+                        }`}
                     >
                       Gentle
                     </button>
                     <button
                       type="button"
                       onClick={() => handleToneChange('URGENT')}
-                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${
-                        reminderTone === 'URGENT'
+                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${reminderTone === 'URGENT'
                           ? 'bg-red-500 text-white shadow-xs'
                           : 'text-neutral-600 hover:text-black'
-                      }`}
+                        }`}
                     >
                       Urgent Unpaid
                     </button>
                     <button
                       type="button"
                       onClick={() => handleToneChange('DETAILED')}
-                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${
-                        reminderTone === 'DETAILED'
+                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${reminderTone === 'DETAILED'
                           ? 'bg-white text-black shadow-xs'
                           : 'text-neutral-600 hover:text-black'
-                      }`}
+                        }`}
                     >
                       Statement
                     </button>
@@ -7021,11 +7268,10 @@ export default function FeesPage() {
                                 setPaymentStudentSearch('');
                                 setIsStudentSearchOpen(false);
                               }}
-                              className={`w-full text-left p-2 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
-                                isSel
+                              className={`w-full text-left p-2 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${isSel
                                   ? 'bg-orange-50 border border-orange-200 text-neutral-900'
                                   : 'hover:bg-neutral-50 text-neutral-800'
-                              }`}
+                                }`}
                             >
                               <div className="flex items-center gap-2 min-w-0">
                                 <div className="w-7 h-7 rounded-md bg-orange-100 text-[#FF8500] font-bold text-xs flex items-center justify-center shrink-0">
@@ -7202,11 +7448,10 @@ export default function FeesPage() {
                         if (useAdvanceWallet) setAdvanceAppliedInput(nextAdv);
                         syncCollectionAmountsForNet(nextNet, nextAdv);
                       }}
-                      className={`px-2.5 py-1 rounded-lg text-left border transition-all text-xs shrink-0 cursor-pointer ${
-                        isSel
+                      className={`px-2.5 py-1 rounded-lg text-left border transition-all text-xs shrink-0 cursor-pointer ${isSel
                           ? 'bg-orange-50 border-[#FF8500] text-black font-bold shadow-2xs'
                           : 'bg-white border-neutral-200 hover:border-neutral-300 text-neutral-700'
-                      }`}
+                        }`}
                     >
                       <span>{inv.class?.name}</span>
                       <span className="ml-1 text-[10px] font-mono text-neutral-500 font-normal">
@@ -7242,11 +7487,10 @@ export default function FeesPage() {
                           </span>
                         )}
                       </div>
-                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase shrink-0 ${
-                        currentSelectedInvoice.status === 'PAID'
+                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase shrink-0 ${currentSelectedInvoice.status === 'PAID'
                           ? 'bg-emerald-100 text-emerald-800'
                           : 'bg-amber-100 text-amber-800'
-                      }`}>
+                        }`}>
                         {currentSelectedInvoice.status}
                       </span>
                     </div>
@@ -7281,13 +7525,12 @@ export default function FeesPage() {
                 )}
 
                 {/* Proof of Payment Upload Widget (Required & Compressed <= 150KB) */}
-                <div className={`p-2.5 sm:p-3 rounded-xl border transition-all ${
-                  paymentProofFile
+                <div className={`p-2.5 sm:p-3 rounded-xl border transition-all ${paymentProofFile
                     ? 'bg-emerald-50/60 border-emerald-300'
                     : proofError
-                    ? 'bg-rose-50/70 border-rose-300 ring-1 ring-rose-300'
-                    : 'bg-neutral-50/80 border-dashed border-neutral-300 hover:border-neutral-400'
-                }`}>
+                      ? 'bg-rose-50/70 border-rose-300 ring-1 ring-rose-300'
+                      : 'bg-neutral-50/80 border-dashed border-neutral-300 hover:border-neutral-400'
+                  }`}>
                   <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
                     <label className="text-xs font-bold text-neutral-800 flex items-center gap-1.5">
                       <Paperclip className="w-3.5 h-3.5 text-[#FF8500] shrink-0" />
@@ -7484,9 +7727,8 @@ export default function FeesPage() {
                             if (useAdvanceWallet) setAdvanceAppliedInput(nextAdv);
                             syncCollectionAmountsForNet(net, nextAdv);
                           }}
-                          className={`w-full pl-6 pr-2.5 py-1.5 bg-neutral-50 border rounded-lg font-mono font-bold text-xs text-black focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF8500] ${
-                            discountError ? 'border-rose-300 ring-1 ring-rose-300' : 'border-neutral-300'
-                          }`}
+                          className={`w-full pl-6 pr-2.5 py-1.5 bg-neutral-50 border rounded-lg font-mono font-bold text-xs text-black focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF8500] ${discountError ? 'border-rose-300 ring-1 ring-rose-300' : 'border-neutral-300'
+                            }`}
                         />
                       </div>
                     </div>
@@ -7518,11 +7760,10 @@ export default function FeesPage() {
                             setDiscountError(null);
                           }
                         }}
-                        className={`w-full px-2.5 py-1.5 bg-neutral-50 border rounded-lg text-xs text-black focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF8500] ${
-                          appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()
+                        className={`w-full px-2.5 py-1.5 bg-neutral-50 border rounded-lg text-xs text-black focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF8500] ${appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()
                             ? 'border-amber-400 bg-amber-50/40 ring-1 ring-amber-300'
                             : 'border-neutral-300'
-                        }`}
+                          }`}
                         required={appliedPaymentDiscount > 0}
                       />
                     </div>
@@ -7549,11 +7790,10 @@ export default function FeesPage() {
 
                 {/* Advance Wallet Reuse Card (shown whenever student has available advance balance) */}
                 {modalAvailableAdvance > 0 && (
-                  <div className={`p-2.5 sm:p-3 rounded-xl border transition-all space-y-2 ${
-                    useAdvanceWallet
+                  <div className={`p-2.5 sm:p-3 rounded-xl border transition-all space-y-2 ${useAdvanceWallet
                       ? 'bg-emerald-50/80 border-emerald-300 shadow-2xs'
                       : 'bg-white border-emerald-200/80 shadow-2xs'
-                  }`}>
+                    }`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -7678,11 +7918,10 @@ export default function FeesPage() {
                         setPaymentMethodMode('CASH');
                         setPaymentMethod('CASH');
                       }}
-                      className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
-                        paymentMethodMode === 'CASH'
+                      className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${paymentMethodMode === 'CASH'
                           ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs ring-2 ring-emerald-500/20'
                           : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100'
-                      }`}
+                        }`}
                     >
                       <Banknote className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                       <span className="truncate">Cash</span>
@@ -7694,11 +7933,10 @@ export default function FeesPage() {
                         setPaymentMethodMode('UPI');
                         setPaymentMethod('UPI');
                       }}
-                      className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
-                        paymentMethodMode === 'UPI'
+                      className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${paymentMethodMode === 'UPI'
                           ? 'bg-blue-600 text-white border-blue-700 shadow-xs ring-2 ring-blue-500/20'
                           : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100'
-                      }`}
+                        }`}
                     >
                       <Smartphone className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                       <span className="truncate">UPI</span>
@@ -7716,11 +7954,10 @@ export default function FeesPage() {
                           setPaymentAmount(modalCashPayableDue);
                         }
                       }}
-                      className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
-                        paymentMethodMode === 'CASH_UPI'
+                      className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold border transition-all flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${paymentMethodMode === 'CASH_UPI'
                           ? 'bg-[#FF8500] text-white border-orange-600 shadow-xs ring-2 ring-orange-500/20'
                           : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100'
-                      }`}
+                        }`}
                     >
                       <ArrowLeftRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                       <span className="truncate">Cash + UPI</span>
@@ -7885,15 +8122,14 @@ export default function FeesPage() {
                 )}
 
                 {/* Compact Live Settlement Strip with Discount Overview */}
-                <div className={`p-2.5 rounded-xl border text-xs transition-all ${
-                  isExcessPayment
+                <div className={`p-2.5 rounded-xl border text-xs transition-all ${isExcessPayment
                     ? 'bg-rose-50 border-rose-200 text-rose-950'
                     : isPartialPayment
-                    ? 'bg-amber-50/80 border-amber-200 text-amber-950'
-                    : isFullPayment
-                    ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
-                    : 'bg-white border-neutral-200 text-neutral-700'
-                }`}>
+                      ? 'bg-amber-50/80 border-amber-200 text-amber-950'
+                      : isFullPayment
+                        ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+                        : 'bg-white border-neutral-200 text-neutral-700'
+                  }`}>
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="font-bold text-[11px] flex items-center gap-1.5">
                       {isExcessPayment ? (
@@ -7910,12 +8146,12 @@ export default function FeesPage() {
                             {isPureAdvanceSettlement
                               ? 'SETTLED FROM ADVANCE'
                               : effectiveAdvanceApplied > 0 && appliedPaymentDiscount > 0
-                              ? 'ADVANCE + CASH/UPI + CONCESSION'
-                              : effectiveAdvanceApplied > 0
-                              ? 'ADVANCE + CASH/UPI SETTLEMENT'
-                              : appliedPaymentDiscount > 0
-                              ? 'SETTLED WITH CONCESSION'
-                              : 'FULL SETTLEMENT'}
+                                ? 'ADVANCE + CASH/UPI + CONCESSION'
+                                : effectiveAdvanceApplied > 0
+                                  ? 'ADVANCE + CASH/UPI SETTLEMENT'
+                                  : appliedPaymentDiscount > 0
+                                    ? 'SETTLED WITH CONCESSION'
+                                    : 'FULL SETTLEMENT'}
                           </span>
                         </>
                       ) : (
@@ -7963,70 +8199,70 @@ export default function FeesPage() {
                   </div>
                 </div>
 
-                  {/* Modal Error Alert Banner */}
-                  {paymentModalError && (
-                    <div className="flex items-start gap-2 p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 text-xs">
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                      <div className="flex-1 font-medium">{paymentModalError}</div>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentModalError(null)}
-                        className="text-rose-500 hover:text-rose-700 text-xs font-bold px-1"
-                        title="Dismiss"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Footer Action Buttons */}
-                  <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-neutral-200">
-                    <Button
+                {/* Modal Error Alert Banner */}
+                {paymentModalError && (
+                  <div className="flex items-start gap-2 p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 text-xs">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="flex-1 font-medium">{paymentModalError}</div>
+                    <button
                       type="button"
-                      variant="outline"
-                      className="w-full sm:w-auto"
-                      onClick={() => setShowPaymentModal(false)}
+                      onClick={() => setPaymentModalError(null)}
+                      className="text-rose-500 hover:text-rose-700 text-xs font-bold px-1"
+                      title="Dismiss"
                     >
-                      Cancel
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      className="w-full sm:w-auto"
-                      disabled={
-                        loading ||
-                        loadingModalInvoices ||
-                        !paymentStudentId ||
-                        studentOpenInvoices.length === 0 ||
-                        modalTargetBalance <= 0 ||
-                        isExcessPayment ||
-                        modalTotalPayingNow <= 0 ||
-                        (cashUpiAmount > 0 && !paymentProofFile && !paymentProofName) ||
-                        (appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()) ||
-                        Boolean(discountError)
-                      }
-                    >
-                      {loading
-                        ? 'Processing...'
-                        : loadingModalInvoices
+                      ✕
+                    </button>
+                  </div>
+                )}
+
+                {/* Footer Action Buttons */}
+                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-neutral-200">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full sm:w-auto"
+                    onClick={() => setShowPaymentModal(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    className="w-full sm:w-auto"
+                    disabled={
+                      loading ||
+                      loadingModalInvoices ||
+                      !paymentStudentId ||
+                      studentOpenInvoices.length === 0 ||
+                      modalTargetBalance <= 0 ||
+                      isExcessPayment ||
+                      modalTotalPayingNow <= 0 ||
+                      (cashUpiAmount > 0 && !paymentProofFile && !paymentProofName) ||
+                      (appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()) ||
+                      Boolean(discountError)
+                    }
+                  >
+                    {loading
+                      ? 'Processing...'
+                      : loadingModalInvoices
                         ? `Loading fees for ${collectionMonth}...`
                         : !paymentStudentId
-                        ? 'Select a Student'
-                        : studentOpenInvoices.length === 0 || modalTargetBalance <= 0
-                        ? `No Due Fees for ${collectionMonth}`
-                        : appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()
-                        ? 'Provide Reason for Discount'
-                        : cashUpiAmount > 0 && !paymentProofFile && !paymentProofName
-                        ? 'Upload Proof to Record'
-                        : isPureAdvanceSettlement
-                        ? `Apply Advance Settlement (₹${effectiveAdvanceApplied.toLocaleString()})`
-                        : effectiveAdvanceApplied > 0
-                        ? `Settle (₹${effectiveAdvanceApplied.toLocaleString()} Adv + ₹${cashUpiAmount.toLocaleString()})`
-                        : isPartialPayment
-                        ? `Record Partial Collection (₹${cashUpiAmount.toLocaleString()})`
-                        : `Record Settlement (₹${cashUpiAmount.toLocaleString()})`}
-                    </Button>
-                  </div>
+                          ? 'Select a Student'
+                          : studentOpenInvoices.length === 0 || modalTargetBalance <= 0
+                            ? `No Due Fees for ${collectionMonth}`
+                            : appliedPaymentDiscount > 0 && !String(paymentDiscountReason || '').trim()
+                              ? 'Provide Reason for Discount'
+                              : cashUpiAmount > 0 && !paymentProofFile && !paymentProofName
+                                ? 'Upload Proof to Record'
+                                : isPureAdvanceSettlement
+                                  ? `Apply Advance Settlement (₹${effectiveAdvanceApplied.toLocaleString()})`
+                                  : effectiveAdvanceApplied > 0
+                                    ? `Settle (₹${effectiveAdvanceApplied.toLocaleString()} Adv + ₹${cashUpiAmount.toLocaleString()})`
+                                    : isPartialPayment
+                                      ? `Record Partial Collection (₹${cashUpiAmount.toLocaleString()})`
+                                      : `Record Settlement (₹${cashUpiAmount.toLocaleString()})`}
+                  </Button>
+                </div>
               </div>
             </div>
           </form>
@@ -8075,11 +8311,10 @@ export default function FeesPage() {
                       Course / Standard <span className="text-red-500">*</span>
                     </label>
                     {selectedConfigCourse && (
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        selectedConfigCourse.category === 'SKILL'
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${selectedConfigCourse.category === 'SKILL'
                           ? 'bg-purple-100 text-purple-800'
                           : 'bg-blue-100 text-blue-800'
-                      }`}>
+                        }`}>
                         {selectedConfigCourse.category === 'SKILL' ? 'Skill Course' : 'Academic Standard'}
                       </span>
                     )}
@@ -8093,8 +8328,8 @@ export default function FeesPage() {
                         configForm.billingPeriod === 'MONTHLY'
                           ? 'Monthly Tuition'
                           : configForm.billingPeriod === 'ANNUAL'
-                          ? 'Annual Tuition'
-                          : `${configForm.billingPeriod} Tuition`;
+                            ? 'Annual Tuition'
+                            : `${configForm.billingPeriod} Tuition`;
                       const autoName = course ? `${course.name} All Subjects ${periodLabel}` : '';
                       setConfigForm((prev) => ({
                         ...prev,
@@ -8169,8 +8404,8 @@ export default function FeesPage() {
                         configForm.billingPeriod === 'MONTHLY'
                           ? 'Monthly Tuition'
                           : configForm.billingPeriod === 'ANNUAL'
-                          ? 'Annual Tuition'
-                          : `${configForm.billingPeriod} Tuition`;
+                            ? 'Annual Tuition'
+                            : `${configForm.billingPeriod} Tuition`;
                       const batchPart = batch ? ` (${batch.name})` : '';
                       const subPart = sub && configForm.subjectMode === 'SINGLE' ? ` - ${sub.name}` : ' All Subjects';
                       const autoName = course
@@ -8208,10 +8443,10 @@ export default function FeesPage() {
                       {configForm.subjectTier === 'ALL'
                         ? 'All Subjects Fixed'
                         : configForm.subjectTier === 'TWO_SUBJECTS'
-                        ? '2-Subjects Package'
-                        : configForm.subjectTier === 'SINGLE_SUBJECT'
-                        ? 'Single Subject'
-                        : 'Custom Bundle'}
+                          ? '2-Subjects Package'
+                          : configForm.subjectTier === 'SINGLE_SUBJECT'
+                            ? 'Single Subject'
+                            : 'Custom Bundle'}
                     </span>
                   </div>
 
@@ -8227,8 +8462,8 @@ export default function FeesPage() {
                           configForm.billingPeriod === 'MONTHLY'
                             ? 'Monthly Tuition'
                             : configForm.billingPeriod === 'ANNUAL'
-                            ? 'Annual Tuition'
-                            : `${configForm.billingPeriod} Tuition`;
+                              ? 'Annual Tuition'
+                              : `${configForm.billingPeriod} Tuition`;
                         const batchPart = batch ? ` (${batch.name})` : '';
                         const autoName = course ? `${course.name}${batchPart} All Subjects ${periodLabel}` : configForm.name;
                         setConfigForm((prev) => ({
@@ -8240,11 +8475,10 @@ export default function FeesPage() {
                           name: autoName,
                         }));
                       }}
-                      className={`p-3 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer ${
-                        configForm.subjectTier === 'ALL'
+                      className={`p-3 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer ${configForm.subjectTier === 'ALL'
                           ? 'bg-emerald-50/90 border-emerald-500 text-emerald-950 ring-2 ring-emerald-300/40 shadow-xs'
                           : 'bg-white border-neutral-200 text-neutral-600 hover:bg-neutral-50'
-                      }`}
+                        }`}
                     >
                       <div>
                         <div className="flex items-center justify-between mb-1.5">
@@ -8279,8 +8513,8 @@ export default function FeesPage() {
                           configForm.billingPeriod === 'MONTHLY'
                             ? 'Monthly Tuition'
                             : configForm.billingPeriod === 'ANNUAL'
-                            ? 'Annual Tuition'
-                            : `${configForm.billingPeriod} Tuition`;
+                              ? 'Annual Tuition'
+                              : `${configForm.billingPeriod} Tuition`;
                         const batchPart = batch ? ` (${batch.name})` : '';
                         const autoName = course ? `${course.name}${batchPart} 2 Subjects Package ${periodLabel}` : configForm.name;
                         setConfigForm((prev) => ({
@@ -8292,11 +8526,10 @@ export default function FeesPage() {
                           name: autoName,
                         }));
                       }}
-                      className={`p-3 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        configForm.subjectTier === 'TWO_SUBJECTS'
+                      className={`p-3 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${configForm.subjectTier === 'TWO_SUBJECTS'
                           ? 'bg-amber-50/90 border-amber-500 text-amber-950 ring-2 ring-amber-300/40 shadow-xs'
                           : 'bg-white border-neutral-200 text-neutral-600 hover:bg-neutral-50'
-                      }`}
+                        }`}
                     >
                       <div>
                         <div className="flex items-center justify-between mb-1.5">
@@ -8332,8 +8565,8 @@ export default function FeesPage() {
                           configForm.billingPeriod === 'MONTHLY'
                             ? 'Monthly Tuition'
                             : configForm.billingPeriod === 'ANNUAL'
-                            ? 'Annual Tuition'
-                            : `${configForm.billingPeriod} Tuition`;
+                              ? 'Annual Tuition'
+                              : `${configForm.billingPeriod} Tuition`;
                         const batchPart = batch ? ` (${batch.name})` : '';
                         const subPart = firstSub ? ` - ${firstSub.name}` : ' Single Subject';
                         const autoName = course ? `${course.name}${batchPart}${subPart} ${periodLabel}` : configForm.name;
@@ -8346,11 +8579,10 @@ export default function FeesPage() {
                           name: autoName,
                         }));
                       }}
-                      className={`p-3 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        configForm.subjectTier === 'SINGLE_SUBJECT'
+                      className={`p-3 rounded-xl border text-left transition flex flex-col justify-between cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${configForm.subjectTier === 'SINGLE_SUBJECT'
                           ? 'bg-purple-50/90 border-purple-500 text-purple-950 ring-2 ring-purple-300/40 shadow-xs'
                           : 'bg-white border-neutral-200 text-neutral-600 hover:bg-neutral-50'
-                      }`}
+                        }`}
                     >
                       <div>
                         <div className="flex items-center justify-between mb-1.5">
@@ -8430,8 +8662,8 @@ export default function FeesPage() {
                               configForm.billingPeriod === 'MONTHLY'
                                 ? 'Monthly Tuition'
                                 : configForm.billingPeriod === 'ANNUAL'
-                                ? 'Annual Tuition'
-                                : `${configForm.billingPeriod} Tuition`;
+                                  ? 'Annual Tuition'
+                                  : `${configForm.billingPeriod} Tuition`;
                             const batchPart = batch ? ` (${batch.name})` : '';
                             const autoName = course ? `${course.name}${batchPart} 2 Subjects Package ${periodLabel}` : configForm.name;
                             setConfigForm((prev) => ({
@@ -8440,11 +8672,10 @@ export default function FeesPage() {
                               name: autoName,
                             }));
                           }}
-                          className={`p-2 rounded-lg text-xs font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                            configForm.selectedSubjectIds.length !== 2
+                          className={`p-2 rounded-lg text-xs font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${configForm.selectedSubjectIds.length !== 2
                               ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
                               : 'bg-white text-neutral-700 border-neutral-300 hover:bg-amber-50'
-                          }`}
+                            }`}
                         >
                           <Zap className="w-3.5 h-3.5" />
                           <span>Any 2 Subjects ({twoSubjectsCount} Students)</span>
@@ -8465,8 +8696,8 @@ export default function FeesPage() {
                                 configForm.billingPeriod === 'MONTHLY'
                                   ? 'Monthly Tuition'
                                   : configForm.billingPeriod === 'ANNUAL'
-                                  ? 'Annual Tuition'
-                                  : `${configForm.billingPeriod} Tuition`;
+                                    ? 'Annual Tuition'
+                                    : `${configForm.billingPeriod} Tuition`;
                               const batchPart = batch ? ` (${batch.name})` : '';
                               const autoName = course ? `${course.name}${batchPart} - ${subNames} ${periodLabel}` : configForm.name;
                               setConfigForm((prev) => ({
@@ -8476,11 +8707,10 @@ export default function FeesPage() {
                               }));
                             }
                           }}
-                          className={`p-2 rounded-lg text-xs font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                            configForm.selectedSubjectIds.length === 2
+                          className={`p-2 rounded-lg text-xs font-bold border transition flex items-center justify-center gap-1.5 cursor-pointer ${configForm.selectedSubjectIds.length === 2
                               ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
                               : 'bg-white text-neutral-700 border-neutral-300 hover:bg-amber-50'
-                          }`}
+                            }`}
                         >
                           <BookOpen className="w-3.5 h-3.5" />
                           <span>Choose Specific 2 Subjects</span>
@@ -8514,8 +8744,8 @@ export default function FeesPage() {
                                       configForm.billingPeriod === 'MONTHLY'
                                         ? 'Monthly Tuition'
                                         : configForm.billingPeriod === 'ANNUAL'
-                                        ? 'Annual Tuition'
-                                        : `${configForm.billingPeriod} Tuition`;
+                                          ? 'Annual Tuition'
+                                          : `${configForm.billingPeriod} Tuition`;
                                     const batchPart = batch ? ` (${batch.name})` : '';
                                     const subNames = course?.subjects
                                       ?.filter((sub: any) => updated.includes(sub.id))
@@ -8530,11 +8760,10 @@ export default function FeesPage() {
                                       name: autoName,
                                     }));
                                   }}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
-                                    isSelected
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer ${isSelected
                                       ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                                       : 'bg-white text-neutral-700 border-neutral-300 hover:bg-amber-50'
-                                  }`}
+                                    }`}
                                 >
                                   <BookOpen className={`w-3.5 h-3.5 ${isSelected ? 'text-white' : 'text-neutral-400'}`} />
                                   <span>{s.name}</span>
@@ -8585,8 +8814,8 @@ export default function FeesPage() {
                             configForm.billingPeriod === 'MONTHLY'
                               ? 'Monthly Tuition'
                               : configForm.billingPeriod === 'ANNUAL'
-                              ? 'Annual Tuition'
-                              : `${configForm.billingPeriod} Tuition`;
+                                ? 'Annual Tuition'
+                                : `${configForm.billingPeriod} Tuition`;
                           const batchPart = batch ? ` (${batch.name})` : '';
                           const subPart = sub ? ` - ${sub.name}` : ' Single Subject';
                           const autoName = course ? `${course.name}${batchPart}${subPart} ${periodLabel}` : configForm.name;
@@ -8726,11 +8955,10 @@ export default function FeesPage() {
                       <button
                         type="button"
                         onClick={() => setConfigForm((prev) => ({ ...prev, discountAmount: 0 }))}
-                        className={`px-2 py-1 rounded text-[11px] font-bold border transition cursor-pointer ${
-                          configForm.discountAmount === 0
+                        className={`px-2 py-1 rounded text-[11px] font-bold border transition cursor-pointer ${configForm.discountAmount === 0
                             ? 'bg-amber-600 text-white border-amber-600'
                             : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100'
-                        }`}
+                          }`}
                       >
                         No Discount
                       </button>
@@ -8827,8 +9055,8 @@ export default function FeesPage() {
                             newPeriod === 'MONTHLY'
                               ? 'Monthly Tuition'
                               : newPeriod === 'ANNUAL'
-                              ? 'Annual Tuition'
-                              : `${newPeriod} Tuition`;
+                                ? 'Annual Tuition'
+                                : `${newPeriod} Tuition`;
                           const batchPart = batch ? ` (${batch.name})` : '';
                           const subPart = sub && configForm.subjectMode === 'SINGLE' ? ` - ${sub.name}` : ' All Subjects';
                           updatedName = `${course.name}${batchPart}${subPart} ${periodLabel}`;
@@ -8878,11 +9106,10 @@ export default function FeesPage() {
                     <button
                       type="button"
                       onClick={() => setConfigForm((prev) => ({ ...prev, isActive: !prev.isActive }))}
-                      className={`px-3 py-1 text-xs font-bold rounded-lg border transition cursor-pointer ${
-                        configForm.isActive
+                      className={`px-3 py-1 text-xs font-bold rounded-lg border transition cursor-pointer ${configForm.isActive
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
                           : 'bg-neutral-100 text-neutral-600 border-neutral-300 hover:bg-neutral-200'
-                      }`}
+                        }`}
                     >
                       {configForm.isActive ? 'ACTIVE' : 'INACTIVE'}
                     </button>
@@ -9103,12 +9330,12 @@ export default function FeesPage() {
                   {loading
                     ? 'Saving...'
                     : editingConfigId
-                    ? configForm.replicateToStudents
-                      ? 'Update & Replicate Fee'
-                      : 'Save Rule Changes'
-                    : configForm.replicateToStudents && selectedCourseStudentsCount > 0
-                    ? `Save & Invoice ${selectedCourseStudentsCount} Students`
-                    : 'Save Fee Rule'}
+                      ? configForm.replicateToStudents
+                        ? 'Update & Replicate Fee'
+                        : 'Save Rule Changes'
+                      : configForm.replicateToStudents && selectedCourseStudentsCount > 0
+                        ? `Save & Invoice ${selectedCourseStudentsCount} Students`
+                        : 'Save Fee Rule'}
                 </Button>
               </div>
             </div>
@@ -9652,11 +9879,10 @@ export default function FeesPage() {
                             {selectedConfigs.map((cfg) => (
                               <div
                                 key={cfg.id}
-                                className={`px-2.5 py-1 rounded-md text-xs border flex items-center gap-2 ${
-                                  staffPayRuleForm.subjectId && cfg.subject?.id === staffPayRuleForm.subjectId
+                                className={`px-2.5 py-1 rounded-md text-xs border flex items-center gap-2 ${staffPayRuleForm.subjectId && cfg.subject?.id === staffPayRuleForm.subjectId
                                     ? 'bg-[#FFF4E5] border-[#FF8500]/40 text-[#CC6B00] font-semibold'
                                     : 'bg-white border-neutral-200 text-neutral-800'
-                                }`}
+                                  }`}
                               >
                                 <span className="font-medium">{cfg.name}</span>
                                 <span className="font-mono font-bold text-black">
@@ -9727,10 +9953,10 @@ export default function FeesPage() {
               const selectedBatchObj = selectedCourse?.batches?.find((b: any) => b.id === staffPayRuleForm.batchId);
               const filteredStudents = selectedBatchObj
                 ? enrolledInCourse.filter((sa) =>
-                    sa.enrolledCourses?.some(
-                      (c) => c.courseId === staffPayRuleForm.classId && (c.batchName === selectedBatchObj.name || (c as any).batchId === staffPayRuleForm.batchId)
-                    )
+                  sa.enrolledCourses?.some(
+                    (c) => c.courseId === staffPayRuleForm.classId && (c.batchName === selectedBatchObj.name || (c as any).batchId === staffPayRuleForm.batchId)
                   )
+                )
                 : enrolledInCourse;
 
               const totalEligibleStudents = staffPayRuleForm.batchId
@@ -9810,11 +10036,10 @@ export default function FeesPage() {
                           <span>All Subjects Package</span>
                         </span>
                         <span
-                          className={`text-xs font-mono font-semibold px-2.5 py-0.5 rounded border ${
-                            allSubjectsFee > 0
+                          className={`text-xs font-mono font-semibold px-2.5 py-0.5 rounded border ${allSubjectsFee > 0
                               ? 'text-neutral-800 bg-neutral-100 border-neutral-200'
                               : 'text-amber-800 bg-amber-50 border-amber-200'
-                          }`}
+                            }`}
                         >
                           Fee: {allSubjectsFee > 0 ? `₹${allSubjectsFee.toLocaleString('en-IN')}` : 'Not Configured (₹0)'}
                         </span>
@@ -9829,9 +10054,8 @@ export default function FeesPage() {
                               settlement: { ...prev.settlement, mode: 'STUDENT_TIER_BASED', allSubjectsType: 'FIXED_AMOUNT' },
                             }))
                           }
-                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                            allType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
-                          }`}
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${allType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
+                            }`}
                         >
                           Fixed (₹)
                         </button>
@@ -9848,9 +10072,8 @@ export default function FeesPage() {
                               },
                             }))
                           }
-                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                            allType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
-                          }`}
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${allType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
+                            }`}
                         >
                           Percentage (%)
                         </button>
@@ -9907,11 +10130,10 @@ export default function FeesPage() {
                           <span>Two Subjects Package</span>
                         </span>
                         <span
-                          className={`text-xs font-mono font-semibold px-2.5 py-0.5 rounded border ${
-                            twoSubjectsFee > 0
+                          className={`text-xs font-mono font-semibold px-2.5 py-0.5 rounded border ${twoSubjectsFee > 0
                               ? 'text-neutral-800 bg-neutral-100 border-neutral-200'
                               : 'text-amber-800 bg-amber-50 border-amber-200'
-                          }`}
+                            }`}
                         >
                           Fee: {twoSubjectsFee > 0 ? `₹${twoSubjectsFee.toLocaleString('en-IN')}` : 'Not Configured (₹0)'}
                         </span>
@@ -9926,9 +10148,8 @@ export default function FeesPage() {
                               settlement: { ...prev.settlement, mode: 'STUDENT_TIER_BASED', twoSubjectsType: 'FIXED_AMOUNT' },
                             }))
                           }
-                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                            twoType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
-                          }`}
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${twoType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
+                            }`}
                         >
                           Fixed (₹)
                         </button>
@@ -9945,9 +10166,8 @@ export default function FeesPage() {
                               },
                             }))
                           }
-                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                            twoType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
-                          }`}
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${twoType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
+                            }`}
                         >
                           Percentage (%)
                         </button>
@@ -10005,11 +10225,10 @@ export default function FeesPage() {
                           <span>Single Subject Enrollment</span>
                         </span>
                         <span
-                          className={`text-xs font-mono font-semibold px-2.5 py-0.5 rounded border ${
-                            singleSubjectFee > 0
+                          className={`text-xs font-mono font-semibold px-2.5 py-0.5 rounded border ${singleSubjectFee > 0
                               ? 'text-neutral-800 bg-neutral-100 border-neutral-200'
                               : 'text-amber-800 bg-amber-50 border-amber-200'
-                          }`}
+                            }`}
                         >
                           {matchingSubjectCfg ? `${matchingSubjectCfg.subject?.name || 'Subject'} Fee:` : 'Fee:'}{' '}
                           {singleSubjectFee > 0 ? `₹${singleSubjectFee.toLocaleString('en-IN')}` : 'Not Configured (₹0)'}
@@ -10025,9 +10244,8 @@ export default function FeesPage() {
                               settlement: { ...prev.settlement, mode: 'STUDENT_TIER_BASED', singleSubjectType: 'FIXED_AMOUNT' },
                             }))
                           }
-                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                            singleType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
-                          }`}
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${singleType !== 'PERCENTAGE' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-500 hover:text-black'
+                            }`}
                         >
                           Fixed (₹)
                         </button>
@@ -10044,9 +10262,8 @@ export default function FeesPage() {
                               },
                             }))
                           }
-                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${
-                            singleType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
-                          }`}
+                          className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition cursor-pointer ${singleType === 'PERCENTAGE' ? 'bg-white text-[#CC6B00] shadow-2xs' : 'text-neutral-500 hover:text-black'
+                            }`}
                         >
                           Percentage (%)
                         </button>
@@ -10116,11 +10333,10 @@ export default function FeesPage() {
                               settlement: { ...prev.settlement, percentageBasis: 'PAID_AMOUNT' },
                             }))
                           }
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                            staffPayRuleForm.settlement.percentageBasis !== 'BILLED_AMOUNT'
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${staffPayRuleForm.settlement.percentageBasis !== 'BILLED_AMOUNT'
                               ? 'bg-white text-[#CC6B00] shadow-2xs'
                               : 'text-neutral-600 hover:text-black'
-                          }`}
+                            }`}
                         >
                           Actual Paid Fee (₹)
                         </button>
@@ -10132,11 +10348,10 @@ export default function FeesPage() {
                               settlement: { ...prev.settlement, percentageBasis: 'BILLED_AMOUNT' },
                             }))
                           }
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                            staffPayRuleForm.settlement.percentageBasis === 'BILLED_AMOUNT'
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${staffPayRuleForm.settlement.percentageBasis === 'BILLED_AMOUNT'
                               ? 'bg-white text-neutral-900 shadow-2xs'
                               : 'text-neutral-600 hover:text-black'
-                          }`}
+                            }`}
                         >
                           Billed / Course Fee
                         </button>
@@ -10431,7 +10646,7 @@ export default function FeesPage() {
                 </div>
               ) : proofViewer.downloadUrl ? (
                 proofViewer.mimeType === 'application/pdf' ||
-                String(proofViewer.fileName || '').toLowerCase().endsWith('.pdf') ? (
+                  String(proofViewer.fileName || '').toLowerCase().endsWith('.pdf') ? (
                   <div className="w-full h-[520px] flex flex-col">
                     <iframe
                       src={proofViewer.downloadUrl}
@@ -10499,9 +10714,8 @@ export default function FeesPage() {
 
                     {/* Image Canvas Container */}
                     <div
-                      className={`flex-1 overflow-auto p-4 flex items-center justify-center min-h-[420px] transition-colors ${
-                        proofViewerDarkBg ? 'bg-neutral-900' : 'bg-neutral-100'
-                      }`}
+                      className={`flex-1 overflow-auto p-4 flex items-center justify-center min-h-[420px] transition-colors ${proofViewerDarkBg ? 'bg-neutral-900' : 'bg-neutral-100'
+                        }`}
                     >
                       <img
                         src={proofViewer.downloadUrl}
@@ -10741,11 +10955,10 @@ export default function FeesPage() {
                       key={opt.value}
                       type="button"
                       onClick={() => setSkipReason(opt.value as any)}
-                      className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-                        skipReason === opt.value
+                      className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${skipReason === opt.value
                           ? 'bg-purple-700 text-white border-purple-700'
                           : 'bg-white text-neutral-700 border-neutral-200 hover:bg-purple-50'
-                      }`}
+                        }`}
                     >
                       {opt.label}
                     </button>
