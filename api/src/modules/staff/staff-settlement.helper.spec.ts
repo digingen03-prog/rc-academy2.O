@@ -1,4 +1,6 @@
 import { Decimal } from '@prisma/client/runtime/library';
+import { ValidationPipe } from '@nestjs/common';
+import { UpdateStaffDto } from './dto/staff.dto';
 import {
   calculateStaffSettlement,
   ValidationError,
@@ -410,6 +412,47 @@ describe('StaffSettlementHelper Unit Tests', () => {
     expect(revShareRes.staffPoolAmount.toNumber()).toBe(630);
     expect(revShareRes.realizedAmount.toNumber()).toBe(630);
     expect(revShareRes.academyShareAmount.toNumber()).toBe(270);
+  });
+
+  it('T14: UpdateStaffDto passes strict NestJS ValidationPipe when courseAssignments includes assignment id and subjectId', async () => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: true,
+      transformOptions: { enableImplicitConversion: true },
+    });
+
+    const payload = {
+      name: 'Vanitha',
+      firstName: 'Vanitha',
+      lastName: '.',
+      email: 'staff_9345549785@rcacademy.local',
+      phone: '9345549785',
+      role: 'TEACHER',
+      staffCategory: 'FACULTY',
+      compensationModel: 'REVENUE_SHARING',
+      fixedSalaryAmount: 0,
+      payFrequency: 'MONTHLY',
+      courseAssignments: [
+        {
+          id: 'assign-uuid-1',
+          courseId: 'class-uuid-12',
+          subjectId: 'subject-uuid-phy',
+          role: 'TEACHER',
+          staffSharePercentage: 70,
+          compensationRule: 'REVENUE_SHARE_70_30',
+          isActive: true,
+        },
+      ],
+    };
+
+    const validated = await pipe.transform(payload, {
+      type: 'body',
+      metatype: UpdateStaffDto,
+    });
+
+    expect(validated.courseAssignments).toHaveLength(1);
+    expect(validated.courseAssignments[0].subjectId).toBe('subject-uuid-phy');
   });
 });
 

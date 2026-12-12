@@ -12,6 +12,10 @@ import { UserStatus } from '@prisma/client';
 
 export class CourseAssignmentItemDto {
   @IsString()
+  @IsOptional()
+  id?: string;
+
+  @IsString()
   @IsNotEmpty()
   courseId!: string;
 

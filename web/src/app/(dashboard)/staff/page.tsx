@@ -515,7 +515,6 @@ export default function StaffPage() {
         payload.courseAssignments = editAssignments
           .filter((a) => !!a.courseId)
           .map((a) => ({
-            id: a.id,
             courseId: a.courseId,
             batchId: a.batchId || undefined,
             subjectId: a.subjectId || undefined,
@@ -636,22 +635,37 @@ export default function StaffPage() {
       setErrorMsg(null);
       const settlement = buildSettlementPayload(settlementForm);
 
-      await ApiClient.fetch(`/staff/${showAssignModal.id}/assignments`, {
-        method: 'POST',
-        body: JSON.stringify({
-          assignments: [
-            {
-              courseId: assignForm.courseId,
-              subjectId: assignForm.subjectId || undefined,
-              batchId: assignForm.batchId || undefined,
-              role: assignForm.role,
-              staffSharePercentage: settlement.staffSharePercentage,
-              compensationRule: settlement.compensationRule,
-              settlementConfig: settlement.settlementConfig,
-            },
-          ],
-        }),
-      });
+      if (editingAssignmentId) {
+        await ApiClient.fetch(`/staff/${showAssignModal.id}/assignments/${editingAssignmentId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            courseId: assignForm.courseId,
+            subjectId: assignForm.subjectId || '',
+            batchId: assignForm.batchId || '',
+            role: assignForm.role,
+            staffSharePercentage: settlement.staffSharePercentage,
+            compensationRule: settlement.compensationRule,
+            settlementConfig: settlement.settlementConfig,
+          }),
+        });
+      } else {
+        await ApiClient.fetch(`/staff/${showAssignModal.id}/assignments`, {
+          method: 'POST',
+          body: JSON.stringify({
+            assignments: [
+              {
+                courseId: assignForm.courseId,
+                subjectId: assignForm.subjectId || undefined,
+                batchId: assignForm.batchId || undefined,
+                role: assignForm.role,
+                staffSharePercentage: settlement.staffSharePercentage,
+                compensationRule: settlement.compensationRule,
+                settlementConfig: settlement.settlementConfig,
+              },
+            ],
+          }),
+        });
+      }
 
       setSuccessMsg(`Assignment & settlement rule saved for ${showAssignModal.fullName}`);
       setShowAssignModal(null);
@@ -992,7 +1006,12 @@ export default function StaffPage() {
                                     {as.subjectName}
                                   </span>
                                 ) : (
-                                  <span>All Subjects</span>
+                                  <span
+                                    className="text-amber-800 font-semibold bg-amber-50 border border-amber-200 px-1 rounded"
+                                    title="No subject selected — matches all students in this standard"
+                                  >
+                                    All Subjects (Unrestricted)
+                                  </span>
                                 )}
                                 <span>•</span>
                                 <span>{as.batchName ? as.batchName : 'All Batches'}</span>
@@ -1882,13 +1901,6 @@ export default function StaffPage() {
             {/* Modal Form */}
             <form onSubmit={handleSaveEditStaff} className="flex flex-col flex-1 overflow-hidden">
               <div className="p-6 space-y-5 overflow-y-auto flex-1">
-                {editModalError && (
-                  <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2.5">
-                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
-                    <span>{editModalError}</span>
-                  </div>
-                )}
-
                 {/* Staff Category & Compensation Model Selector */}
                 <div>
                   <label className="block text-xs font-bold text-neutral-800 uppercase tracking-wider mb-2">
@@ -2231,10 +2243,15 @@ export default function StaffPage() {
                                       </option>
                                     ))}
                                   </select>
+                                  {matchedCourse?.subjects && matchedCourse.subjects.length > 0 && !asItem.subjectId && (
+                                    <p className="text-[10px] text-amber-700 font-medium mt-1">
+                                      Warning: &quot;All Subjects&quot; matches every student in {matchedCourse.name}. Select a specific subject so settlements only include students enrolled in that subject.
+                                    </p>
+                                  )}
                                 </div>
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-neutral-100">
+                              <div className="pt-2 border-t border-neutral-100">
                                 <div>
                                   <label className="block text-[10px] font-semibold text-neutral-600 uppercase mb-1">
                                     Faculty Role
@@ -2244,19 +2261,6 @@ export default function StaffPage() {
                                     value={asItem.role}
                                     onChange={(e) => handleUpdateEditAssignment(idx, { role: e.target.value })}
                                     placeholder="e.g. INSTRUCTOR"
-                                    className="w-full px-2.5 py-1.5 text-xs bg-neutral-50 border border-neutral-200 rounded-lg focus:outline-none focus:border-[#FF8500]"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="block text-[10px] font-semibold text-neutral-600 uppercase mb-1">
-                                    Share Percentage (%)
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={100}
-                                    value={asItem.staffSharePercentage}
-                                    onChange={(e) => handleUpdateEditAssignment(idx, { staffSharePercentage: Number(e.target.value) })}
                                     className="w-full px-2.5 py-1.5 text-xs bg-neutral-50 border border-neutral-200 rounded-lg focus:outline-none focus:border-[#FF8500]"
                                   />
                                 </div>
@@ -2271,7 +2275,14 @@ export default function StaffPage() {
               </div>
 
               {/* Modal Footer */}
-              <div className="p-4 px-6 border-t border-neutral-100 flex items-center justify-between bg-neutral-50/70 shrink-0">
+              <div className="border-t border-neutral-100 bg-neutral-50/70 shrink-0">
+                {editModalError && (
+                  <div className="mx-6 mt-3 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+                    <span>{editModalError}</span>
+                  </div>
+                )}
+                <div className="p-4 px-6 flex items-center justify-between">
                 <p className="text-xs text-neutral-500 hidden sm:block">
                   Unique attendance code will remain preserved.
                 </p>
@@ -2297,6 +2308,7 @@ export default function StaffPage() {
                       'Save Changes'
                     )}
                   </button>
+                </div>
                 </div>
               </div>
             </form>
@@ -2387,6 +2399,11 @@ export default function StaffPage() {
                         </option>
                       ))}
                     </select>
+                    {selectedAssignCourseObj?.subjects && selectedAssignCourseObj.subjects.length > 0 && !assignForm.subjectId && (
+                      <p className="text-[11px] text-amber-700 font-medium mt-1">
+                        Warning: &quot;All Subjects&quot; matches every student in {selectedAssignCourseObj.name}. Select a specific subject to restrict settlements to matching students only.
+                      </p>
+                    )}
                   </div>
                 </div>
 
