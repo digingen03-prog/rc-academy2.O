@@ -333,5 +333,417 @@ describe('Staff Settlements Integration Suite (I1 - I4)', () => {
 
     expect(running[running.length - 1].cumulative).toBe(accrualSum);
   });
+
+  describe('Strict Student-Subject <-> Staff-Subject Matching (I5 - I7)', () => {
+    it('I5: strictly matches only students enrolled in the staff subject and purges stale mismatched accruals', async () => {
+      const accrualRows: any[] = [
+        // Pre-existing stale/wrong accrual: Biology teacher credited for student-1 (who only takes Phy/Chem/Math)
+        {
+          id: 'stale-bio-stu1',
+          staffId: 'staff-bio',
+          assignmentId: 'as-bio',
+          studentId: 'stu-1',
+          invoiceId: null,
+          payPeriod: '2026-12',
+          type: 'ACCRUAL',
+          tier: 'ALL',
+          amount: new Decimal(1200),
+          studentFeePaid: new Decimal(0),
+          occurredAt: new Date('2026-12-01T10:00:00Z'),
+        },
+      ];
+
+      const assignments = [
+        {
+          id: 'as-phy',
+          userId: 'staff-phy',
+          classId: 'cls-12',
+          batchId: null,
+          subjectId: 'sub-phy',
+          isActive: true,
+          effectiveFrom: new Date('2026-01-01'),
+          effectiveTo: null,
+          user: { id: 'staff-phy', firstName: 'Physics', lastName: 'Sir', compensationModel: 'REVENUE_SHARING' },
+          class: { id: 'cls-12', name: '12th Standard' },
+          subject: { id: 'sub-phy', name: 'Physics' },
+          compensationRule: {
+            mode: 'STUDENT_TIER_BASED',
+            config: {
+              allSubjects: { type: 'FIXED_AMOUNT', value: 1200 },
+              twoSubjects: { type: 'FIXED_AMOUNT', value: 1250 },
+              singleSubject: { type: 'FIXED_AMOUNT', value: 1300 },
+            },
+          },
+        },
+        {
+          id: 'as-bio',
+          userId: 'staff-bio',
+          classId: 'cls-12',
+          batchId: null,
+          subjectId: 'sub-bio',
+          isActive: true,
+          effectiveFrom: new Date('2026-01-01'),
+          effectiveTo: null,
+          user: { id: 'staff-bio', firstName: 'Biology', lastName: 'Maam', compensationModel: 'REVENUE_SHARING' },
+          class: { id: 'cls-12', name: '12th Standard' },
+          subject: { id: 'sub-bio', name: 'Biology' },
+          compensationRule: {
+            mode: 'STUDENT_TIER_BASED',
+            config: {
+              allSubjects: { type: 'FIXED_AMOUNT', value: 1200 },
+              twoSubjects: { type: 'FIXED_AMOUNT', value: 1250 },
+              singleSubject: { type: 'FIXED_AMOUNT', value: 1300 },
+            },
+          },
+        },
+      ];
+
+      const studentsById: Record<string, any> = {
+        'stu-1': { id: 'stu-1', firstName: 'Aarav', lastName: 'PhyChemMath', status: 'ACTIVE', studentCode: 'S1' },
+        'stu-2': { id: 'stu-2', firstName: 'Diya', lastName: 'BioOnly', status: 'ACTIVE', studentCode: 'S2' },
+        'stu-3': { id: 'stu-3', firstName: 'Kiran', lastName: 'NoSubject', status: 'ACTIVE', studentCode: 'S3' },
+      };
+
+      const enrollments = [
+        // stu-1 has 3 subjects (ALL tier) -> Phy, Chem, Math (NOT Biology!)
+        { studentId: 'stu-1', isActive: true, batchId: 'b-12', subjectId: 'sub-phy', student: studentsById['stu-1'], batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-phy', name: 'Physics' } },
+        { studentId: 'stu-1', isActive: true, batchId: 'b-12', subjectId: 'sub-chem', student: studentsById['stu-1'], batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-chem', name: 'Chemistry' } },
+        { studentId: 'stu-1', isActive: true, batchId: 'b-12', subjectId: 'sub-math', student: studentsById['stu-1'], batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-math', name: 'Maths' } },
+        // stu-2 has ONLY Biology
+        { studentId: 'stu-2', isActive: true, batchId: 'b-12', subjectId: 'sub-bio', student: studentsById['stu-2'], batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-bio', name: 'Biology' } },
+        // stu-3 has subjectId = null (must NOT randomly match subject-specific staff)
+        { studentId: 'stu-3', isActive: true, batchId: 'b-12', subjectId: null, student: studentsById['stu-3'], batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: null },
+      ];
+
+      const strictPrisma: any = {
+        staffCourseAssignment: {
+          findMany: jest.fn().mockImplementation((args: any) => {
+            const uid = args?.where?.userId;
+            return Promise.resolve(uid ? assignments.filter((a) => a.userId === uid) : assignments);
+          }),
+        },
+        studentBatchEnrollment: {
+          findMany: jest.fn().mockImplementation((args: any) => {
+            const sids: string[] | undefined = args?.where?.studentId?.in;
+            return Promise.resolve(sids ? enrollments.filter((e) => sids.includes(e.studentId)) : enrollments);
+          }),
+        },
+        courseFeeConfig: {
+          findMany: jest.fn().mockResolvedValue([
+            { classId: 'cls-12', allSubjectsFee: new Decimal(5000), twoSubjectsFee: new Decimal(3600), singleSubjectFee: new Decimal(1800), isActive: true },
+          ]),
+        },
+        studentFeeSkip: { findMany: jest.fn().mockResolvedValue([]) },
+        payment: { findMany: jest.fn().mockResolvedValue([]) },
+        feeInvoice: { findMany: jest.fn().mockResolvedValue([]) },
+        studentAdvanceAllocation: { findMany: jest.fn().mockResolvedValue([]) },
+        staffSalaryLedger: { findMany: jest.fn().mockResolvedValue([]) },
+        user: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findUnique: jest.fn().mockImplementation((args: any) => {
+            const assign = assignments.find((a) => a.userId === args.where.id);
+            if (!assign) return Promise.resolve(null);
+            return Promise.resolve({
+              ...assign.user,
+              staffAssignments: [assign],
+            });
+          }),
+        },
+        auditLog: { create: jest.fn().mockResolvedValue({ id: 'log-1' }) },
+        staffAccrualLedger: {
+          findMany: jest.fn().mockImplementation((args: any) => {
+            let list = [...accrualRows];
+            if (args?.where?.staffId) list = list.filter((x) => x.staffId === args.where.staffId);
+            if (args?.where?.studentId) list = list.filter((x) => x.studentId === args.where.studentId);
+            if (args?.where?.payPeriod) list = list.filter((x) => x.payPeriod === args.where.payPeriod);
+            if (args?.where?.type) list = list.filter((x) => x.type === args.where.type);
+            return Promise.resolve(
+              list.map((row) => {
+                const assign = assignments.find((a) => a.id === row.assignmentId);
+                return {
+                  ...row,
+                  staff: assign?.user || null,
+                  assignment: assign || null,
+                  student: studentsById[row.studentId] || null,
+                  invoice: null,
+                };
+              }),
+            );
+          }),
+          create: jest.fn().mockImplementation((args: any) => {
+            const created = { id: `acc-${accrualRows.length + 1}`, ...args.data };
+            accrualRows.push(created);
+            return Promise.resolve(created);
+          }),
+          update: jest.fn().mockImplementation((args: any) => {
+            const idx = accrualRows.findIndex((x) => x.id === args.where.id);
+            if (idx >= 0) accrualRows[idx] = { ...accrualRows[idx], ...args.data };
+            return Promise.resolve(accrualRows[idx]);
+          }),
+          deleteMany: jest.fn().mockImplementation((args: any) => {
+            const notIn: string[] = args?.where?.id?.notIn || [];
+            const staffFilter: string | undefined = args?.where?.staffId;
+            for (let i = accrualRows.length - 1; i >= 0; i--) {
+              const r = accrualRows[i];
+              if (staffFilter && r.staffId !== staffFilter) continue;
+              if (args?.where?.payPeriod && r.payPeriod !== args.where.payPeriod) continue;
+              if (notIn.length === 0 || !notIn.includes(r.id)) {
+                accrualRows.splice(i, 1);
+              }
+            }
+            return Promise.resolve({ count: 1 });
+          }),
+        },
+      };
+
+      const strictAnalytics = new FinanceAnalyticsService(strictPrisma);
+      const settlements = await strictAnalytics.getStaffSettlements('2026-12');
+
+      const phyRow = settlements.find((s) => s.staffId === 'staff-phy');
+      const bioRow = settlements.find((s) => s.staffId === 'staff-bio');
+
+      expect(phyRow.totalStudents).toBe(1);
+      expect(phyRow.totalEntitlement).toBe(1200);
+
+      expect(bioRow.totalStudents).toBe(1);
+      expect(bioRow.totalEntitlement).toBe(1300);
+
+      // Verify stale Biology accrual for stu-1 was purged
+      expect(accrualRows.some((r) => r.id === 'stale-bio-stu1')).toBe(false);
+
+      const bioHistory = await strictAnalytics.getStaffSettlementHistory('staff-bio', '2026-12');
+      expect(bioHistory.students).toHaveLength(1);
+      expect(bioHistory.students[0].studentId).toBe('stu-2');
+      expect(bioHistory.students[0].matchedSubjectName).toBe('Biology');
+
+      const phyHistory = await strictAnalytics.getStaffSettlementHistory('staff-phy', '2026-12');
+      expect(phyHistory.students).toHaveLength(1);
+      expect(phyHistory.students[0].studentId).toBe('stu-1');
+      expect(phyHistory.students[0].matchedSubjectName).toBe('Physics');
+    });
+
+    it('I6: isolates subject-specific payments/invoices and preserves multi-subject entries for same staff', async () => {
+      const accrualRows: any[] = [];
+      const assignments = [
+        {
+          id: 'as-phy',
+          userId: 'staff-dual',
+          classId: 'cls-12',
+          batchId: null,
+          subjectId: 'sub-phy',
+          isActive: true,
+          effectiveFrom: new Date('2026-01-01'),
+          effectiveTo: null,
+          user: { id: 'staff-dual', firstName: 'Dual', lastName: 'Teacher', compensationModel: 'REVENUE_SHARING' },
+          class: { id: 'cls-12', name: '12th Standard' },
+          subject: { id: 'sub-phy', name: 'Physics' },
+          compensationRule: {
+            mode: 'STUDENT_TIER_BASED',
+            config: {
+              allSubjects: { type: 'FIXED_AMOUNT', value: 1000 },
+              twoSubjects: { type: 'FIXED_AMOUNT', value: 1200 },
+              singleSubject: { type: 'FIXED_AMOUNT', value: 1200 },
+            },
+          },
+        },
+        {
+          id: 'as-chem',
+          userId: 'staff-dual',
+          classId: 'cls-12',
+          batchId: null,
+          subjectId: 'sub-chem',
+          isActive: true,
+          effectiveFrom: new Date('2026-01-01'),
+          effectiveTo: null,
+          user: { id: 'staff-dual', firstName: 'Dual', lastName: 'Teacher', compensationModel: 'REVENUE_SHARING' },
+          class: { id: 'cls-12', name: '12th Standard' },
+          subject: { id: 'sub-chem', name: 'Chemistry' },
+          compensationRule: {
+            mode: 'STUDENT_TIER_BASED',
+            config: {
+              allSubjects: { type: 'FIXED_AMOUNT', value: 1000 },
+              twoSubjects: { type: 'FIXED_AMOUNT', value: 1200 },
+              singleSubject: { type: 'FIXED_AMOUNT', value: 1200 },
+            },
+          },
+        },
+      ];
+      const stu = { id: 'stu-x', firstName: 'Meera', lastName: 'Nair', status: 'ACTIVE', studentCode: 'SX' };
+      const enrollments = [
+        { studentId: 'stu-x', isActive: true, batchId: 'b-12', subjectId: 'sub-phy', student: stu, batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-phy', name: 'Physics' } },
+        { studentId: 'stu-x', isActive: true, batchId: 'b-12', subjectId: 'sub-chem', student: stu, batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-chem', name: 'Chemistry' } },
+      ];
+      const invPhy = {
+        id: 'inv-phy',
+        invoiceNumber: 'INV-PHY-01',
+        studentId: 'stu-x',
+        classId: 'cls-12',
+        subjectId: 'sub-phy',
+        billingPeriod: 'December 2026',
+        totalAmount: new Decimal(2000),
+        discountAmount: new Decimal(0),
+        status: 'PAID',
+        lines: [{ classId: 'cls-12', subjectId: 'sub-phy', amount: new Decimal(2000) }],
+      };
+      const invChem = {
+        id: 'inv-chem',
+        invoiceNumber: 'INV-CHEM-01',
+        studentId: 'stu-x',
+        classId: 'cls-12',
+        subjectId: 'sub-chem',
+        billingPeriod: 'December 2026',
+        totalAmount: new Decimal(2000),
+        discountAmount: new Decimal(0),
+        status: 'UNPAID',
+        lines: [{ classId: 'cls-12', subjectId: 'sub-chem', amount: new Decimal(2000) }],
+      };
+      const payments = [
+        {
+          id: 'pay-phy-1',
+          studentId: 'stu-x',
+          receiptNumber: 'REC-PHY-1',
+          status: 'COMPLETED',
+          reversedAt: null,
+          amount: new Decimal(2000),
+          paymentMethod: 'UPI',
+          paidAt: new Date('2026-12-05T10:00:00Z'),
+          notes: '[Cycle: December 2026]',
+          allocations: [{ id: 'al-1', invoiceId: 'inv-phy', allocatedAmount: new Decimal(2000), isReversed: false, invoice: invPhy }],
+        },
+      ];
+
+      const dualPrisma: any = {
+        staffCourseAssignment: { findMany: jest.fn().mockResolvedValue(assignments) },
+        studentBatchEnrollment: { findMany: jest.fn().mockResolvedValue(enrollments) },
+        courseFeeConfig: { findMany: jest.fn().mockResolvedValue([]) },
+        studentFeeSkip: { findMany: jest.fn().mockResolvedValue([]) },
+        payment: { findMany: jest.fn().mockResolvedValue(payments) },
+        feeInvoice: { findMany: jest.fn().mockResolvedValue([invPhy, invChem]) },
+        studentAdvanceAllocation: { findMany: jest.fn().mockResolvedValue([]) },
+        staffSalaryLedger: { findMany: jest.fn().mockResolvedValue([]) },
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'staff-dual',
+            firstName: 'Dual',
+            lastName: 'Teacher',
+            staffAssignments: assignments,
+          }),
+        },
+        auditLog: { create: jest.fn().mockResolvedValue({ id: 'log-1' }) },
+        staffAccrualLedger: {
+          findMany: jest.fn().mockImplementation(() =>
+            Promise.resolve(
+              accrualRows.map((row) => {
+                const assign = assignments.find((a) => a.id === row.assignmentId);
+                const inv = row.invoiceId === 'inv-phy' ? invPhy : row.invoiceId === 'inv-chem' ? invChem : null;
+                return { ...row, staff: assign?.user, assignment: assign, student: stu, invoice: inv };
+              }),
+            ),
+          ),
+          create: jest.fn().mockImplementation((args: any) => {
+            const created = { id: `acc-${accrualRows.length + 1}`, ...args.data };
+            accrualRows.push(created);
+            return Promise.resolve(created);
+          }),
+          update: jest.fn(),
+          deleteMany: jest.fn(),
+        },
+      };
+
+      const dualAnalytics = new FinanceAnalyticsService(dualPrisma);
+      const history = await dualAnalytics.getStaffSettlementHistory('staff-dual', '2026-12');
+
+      expect(history.students).toHaveLength(2);
+      const phyEntry = history.students.find((s: any) => s.subjectId === 'sub-phy');
+      const chemEntry = history.students.find((s: any) => s.subjectId === 'sub-chem');
+
+      expect(phyEntry).toBeDefined();
+      expect(phyEntry.matchedSubjectName).toBe('Physics');
+      expect(phyEntry.staffRealized).toBe(1200);
+      expect(phyEntry.payments).toHaveLength(1);
+
+      expect(chemEntry).toBeDefined();
+      expect(chemEntry.matchedSubjectName).toBe('Chemistry');
+      expect(chemEntry.staffRealized).toBe(0);
+      expect(chemEntry.payments).toHaveLength(0);
+    });
+
+    it('I7: SalaryService.accrueForEnrollment & accrueForPayment enforce strict subject and invoice matching', async () => {
+      const store: any[] = [];
+      const enrollments = [
+        { batchId: 'b-12', subjectId: 'sub-phy' },
+        { batchId: 'b-12', subjectId: 'sub-chem' },
+        { batchId: 'b-12', subjectId: 'sub-math' },
+      ];
+      const assignments = [
+        { id: 'as-phy', userId: 't-phy', classId: 'cls-12', subjectId: 'sub-phy', batchId: null, compensationRule: { mode: 'PER_STUDENT_FIXED', config: { perStudentAmount: 1000 } } },
+        { id: 'as-chem', userId: 't-chem', classId: 'cls-12', subjectId: 'sub-chem', batchId: null, compensationRule: { mode: 'PER_STUDENT_FIXED', config: { perStudentAmount: 1000 } } },
+        { id: 'as-bio', userId: 't-bio', classId: 'cls-12', subjectId: 'sub-bio', batchId: null, compensationRule: { mode: 'PER_STUDENT_FIXED', config: { perStudentAmount: 1000 } } },
+      ];
+      const db: any = {
+        student: { findUnique: jest.fn().mockResolvedValue({ id: 'stu-1', status: 'ACTIVE' }) },
+        studentBatchEnrollment: { findMany: jest.fn().mockResolvedValue(enrollments) },
+        staffCourseAssignment: { findMany: jest.fn().mockResolvedValue(assignments) },
+        courseFeeConfig: { findMany: jest.fn().mockResolvedValue([]) },
+        feeInvoice: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'inv-phy-only',
+            classId: 'cls-12',
+            subjectId: 'sub-phy',
+            lines: [{ classId: 'cls-12', subjectId: 'sub-phy', amount: new Decimal(2000) }],
+          }),
+        },
+        staffAccrualLedger: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn().mockImplementation(() =>
+            Promise.resolve(
+              store.map((r) => ({
+                ...r,
+                assignment: assignments.find((a) => a.id === r.assignmentId),
+              })),
+            ),
+          ),
+          create: jest.fn().mockImplementation((args: any) => {
+            const row = { id: `l-${store.length + 1}`, ...args.data };
+            store.push(row);
+            return Promise.resolve(row);
+          }),
+          update: jest.fn().mockImplementation((args: any) => {
+            const idx = store.findIndex((r) => r.id === args.where.id);
+            if (idx >= 0) store[idx] = { ...store[idx], ...args.data };
+            return Promise.resolve(store[idx]);
+          }),
+        },
+        auditLog: { create: jest.fn().mockResolvedValue({ id: 'a-1' }) },
+        $transaction: jest.fn().mockImplementation((cb: any) => cb(db)),
+      };
+
+      const strictSalary = new SalaryService(db);
+      const created = await strictSalary.accrueForEnrollment({
+        studentId: 'stu-1',
+        classId: 'cls-12',
+        studentTier: 'ALL',
+        payPeriod: '2026-12',
+      });
+
+      // Only Physics and Chemistry teachers accrue; Biology teacher MUST NOT match stu-1
+      expect(created.map((c: any) => c.staffId)).toEqual(['t-phy', 't-chem']);
+
+      // Paying inv-phy-only must update ONLY Physics teacher's studentFeePaid
+      await strictSalary.accrueForPayment({
+        paymentId: 'pay-1',
+        studentId: 'stu-1',
+        allocatedAmount: 2000,
+        invoiceId: 'inv-phy-only',
+        payPeriod: '2026-12',
+      });
+
+      const phyLedger = store.find((r) => r.staffId === 't-phy');
+      const chemLedger = store.find((r) => r.staffId === 't-chem');
+      expect(Number(phyLedger.studentFeePaid)).toBe(2000);
+      expect(Number(chemLedger.studentFeePaid)).toBe(0);
+    });
+  });
 });
 

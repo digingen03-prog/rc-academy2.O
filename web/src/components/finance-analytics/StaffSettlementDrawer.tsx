@@ -21,7 +21,11 @@ export interface StudentHistoryItem {
   studentId: string;
   studentName: string;
   studentCode?: string;
+  assignmentId?: string;
+  courseId?: string;
   courseName?: string;
+  subjectId?: string | null;
+  matchedSubjectName?: string | null;
   enrolledSubjects?: string;
   tier: string;
   studentFee: number;
@@ -337,16 +341,19 @@ export function StaffSettlementDrawer({
                             const latestReceipt =
                               std.payments[0]?.receiptNumber || std.payments[0]?.invoiceId;
                             return (
-                              <tr key={std.studentId} className="hover:bg-neutral-50/60">
+                              <tr key={`${std.studentId}-${std.assignmentId || std.courseId || std.studentName}`} className="hover:bg-neutral-50/60">
                                 <td className="py-2.5 px-3">
                                   <div className="font-semibold text-neutral-900">
                                     {std.studentName}
                                   </div>
-                                  {(std.enrolledSubjects || std.courseName) && (
-                                    <div className="text-[10px] text-neutral-400 mt-0.5">
-                                      {std.courseName ? `${std.courseName}` : ''}
-                                      {std.courseName && std.enrolledSubjects ? ' • ' : ''}
-                                      {std.enrolledSubjects || ''}
+                                  {(std.matchedSubjectName || std.enrolledSubjects || std.courseName) && (
+                                    <div className="text-[10px] text-neutral-500 mt-0.5 flex items-center gap-1 flex-wrap">
+                                      {std.courseName && <span>{std.courseName}</span>}
+                                      {(std.matchedSubjectName || std.enrolledSubjects) && (
+                                        <span className="px-1.5 py-0.2 rounded bg-orange-50 text-[#CC6B00] border border-orange-200/70 font-semibold">
+                                          {std.matchedSubjectName || std.enrolledSubjects}
+                                        </span>
+                                      )}
                                     </div>
                                   )}
                                 </td>

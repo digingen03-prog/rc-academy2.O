@@ -639,3 +639,80 @@ export function resolveStudentFeeForTier(
 
   return getNetConfigAmount(classConfigs[0]);
 }
+
+export interface AssignmentMatchScope {
+  classId?: string | null;
+  batchId?: string | null;
+  subjectId?: string | null;
+}
+
+export interface StudentEnrollmentMatchRow {
+  batchId?: string | null;
+  subjectId?: string | null;
+  classId?: string | null;
+  batch?: { classId?: string | null } | null;
+}
+
+/**
+ * Strictly checks whether a student's active enrollments satisfy a StaffCourseAssignment.
+ * - When `assign.subjectId` is set: the student MUST have an active enrollment with that exact `subjectId`
+ *   (and matching `batchId` if `assign.batchId` is set). Enrollments with `subjectId = null` or other
+ *   subjects NEVER satisfy a subject-specific assignment.
+ * - When `assign.subjectId` is null/empty: the student must have an active enrollment in `assign.classId`
+ *   (and matching `batchId` if `assign.batchId` is set).
+ */
+export function doesStudentEnrollmentsMatchAssignment(
+  assign: AssignmentMatchScope,
+  enrollments: StudentEnrollmentMatchRow[],
+): boolean {
+  if (!assign || !Array.isArray(enrollments) || enrollments.length === 0) {
+    return false;
+  }
+
+  return enrollments.some((en) => {
+    const enClassId = en.classId ?? en.batch?.classId ?? null;
+    if (assign.classId && enClassId && enClassId !== assign.classId) {
+      return false;
+    }
+    if (assign.batchId && en.batchId !== assign.batchId) {
+      return false;
+    }
+    if (assign.subjectId) {
+      return en.subjectId === assign.subjectId;
+    }
+    return true;
+  });
+}
+
+/**
+ * Checks whether an invoice's explicit subject scope matches a staff assignment.
+ * - If the invoice (or all its lines) targets a single explicit subjectId, it only matches
+ *   assignments for that same subjectId (or class-wide assignments with subjectId = null).
+ * - Package/multi-subject invoices without a single subjectId match any assignment in that class.
+ */
+export function doesInvoiceScopeMatchAssignment(
+  invoice: { subjectId?: string | null; lines?: Array<{ subjectId?: string | null }> } | null | undefined,
+  assignSubjectId?: string | null,
+): boolean {
+  if (!invoice || !assignSubjectId) {
+    return true;
+  }
+
+  if (invoice.subjectId) {
+    return invoice.subjectId === assignSubjectId;
+  }
+
+  const lineSubjects = Array.from(
+    new Set(
+      (Array.isArray(invoice.lines) ? invoice.lines : [])
+        .map((l) => l?.subjectId)
+        .filter(Boolean) as string[],
+    ),
+  );
+
+  if (lineSubjects.length > 0) {
+    return lineSubjects.includes(assignSubjectId);
+  }
+
+  return true;
+}

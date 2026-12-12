@@ -33,7 +33,7 @@ const inr = new Intl.NumberFormat('en-IN', {
 export interface StaffSettlementRow {
   staffId: string;
   staffName: string;
-  courses: { courseId: string; courseName: string }[];
+  courses: { courseId: string; courseName: string; subjectNames?: string[] }[];
   tiers: {
     all: { students: number; rate: number; entitlement: number };
     two: { students: number; rate: number; entitlement: number };
@@ -65,8 +65,11 @@ export interface StudentHistoryItem {
   studentId: string;
   studentName: string;
   studentCode?: string;
+  assignmentId?: string;
   courseId?: string;
   courseName?: string;
+  subjectId?: string | null;
+  matchedSubjectName?: string | null;
   enrolledSubjects?: string;
   tier: string;
   studentFee: number;
@@ -90,8 +93,11 @@ export interface AccrualLedgerNode {
   at: string;
   studentId: string;
   studentName: string;
+  assignmentId?: string;
   courseId?: string;
   courseName?: string;
+  subjectId?: string | null;
+  subjectName?: string | null;
   tier: string;
   type: 'ACCRUAL' | 'REVERSAL' | 'TRUE_UP';
   amount: number;
@@ -260,10 +266,10 @@ export default function StaffSettlementsDirectory({
       pushRow(['Staff Name', staffName, 'Month', cycleDisplay]);
     }
     pushRow([]);
-    pushRow(['S.No', 'Student Name', 'Paid', 'Paid Amount', 'Splitting Amount']);
+    pushRow(['S.No', 'Student Name', 'Course', 'Subject', 'Paid', 'Paid Amount', 'Splitting Amount']);
 
     if (studentsToExport.length === 0) {
-      pushRow(['', 'No students recorded for this filter', '', 0, 0]);
+      pushRow(['', 'No students recorded for this filter', '', '', '', 0, 0]);
     } else {
       let sumPaidAmount = 0;
       let sumSplittingAmount = 0;
@@ -291,6 +297,8 @@ export default function StaffSettlementsDirectory({
         pushRow([
           idx + 1,
           student.studentName,
+          student.courseName || '',
+          student.matchedSubjectName || student.enrolledSubjects || '',
           paidStatus,
           Math.round(studentPaidTotal * 100) / 100,
           Math.round(splittingAmount * 100) / 100,
@@ -300,6 +308,8 @@ export default function StaffSettlementsDirectory({
       pushRow([
         'Total',
         `${studentsToExport.length} Students`,
+        '',
+        '',
         `${paidStudentsCount} Paid`,
         Math.round(sumPaidAmount * 100) / 100,
         Math.round(sumSplittingAmount * 100) / 100,
@@ -706,6 +716,9 @@ export default function StaffSettlementsDirectory({
                                 className="px-2 py-0.5 rounded text-[10.5px] font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200/60"
                               >
                                 {c.courseName}
+                                {c.subjectNames && c.subjectNames.length > 0
+                                  ? ` • ${c.subjectNames.join(', ')}`
+                                  : ''}
                               </span>
                             ))
                           )}
@@ -1038,14 +1051,21 @@ export default function StaffSettlementsDirectory({
                             ) : (
                               filteredDrawerStudents.map((std, idx) => (
                                 <tr
-                                  key={`${std.studentId}-${std.courseId || std.courseName || idx}`}
+                                  key={`${std.studentId}-${std.assignmentId || std.courseId || idx}`}
                                   className="hover:bg-neutral-50/60"
                                 >
                                   <td className="py-2 px-3">
                                     <div className="font-semibold text-neutral-900">{std.studentName}</div>
-                                    {drawerCourseFilter === 'ALL' && std.courseName && (
-                                      <div className="text-[10px] font-medium text-neutral-500">
-                                        {std.courseName}
+                                    {(std.courseName || std.matchedSubjectName || std.enrolledSubjects) && (
+                                      <div className="text-[10px] font-medium text-neutral-500 flex items-center gap-1 flex-wrap mt-0.5">
+                                        {drawerCourseFilter === 'ALL' && std.courseName && (
+                                          <span>{std.courseName}</span>
+                                        )}
+                                        {(std.matchedSubjectName || std.enrolledSubjects) && (
+                                          <span className="px-1.5 py-0.2 rounded bg-orange-50 text-[#CC6B00] border border-orange-200/70 font-semibold">
+                                            {std.matchedSubjectName || std.enrolledSubjects}
+                                          </span>
+                                        )}
                                       </div>
                                     )}
                                   </td>
@@ -1142,6 +1162,12 @@ export default function StaffSettlementsDirectory({
                                       {drawerCourseFilter === 'ALL' && node.courseName && (
                                         <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-orange-50 text-[#CC6B00] border border-orange-200">
                                           {node.courseName}
+                                          {node.subjectName ? ` • ${node.subjectName}` : ''}
+                                        </span>
+                                      )}
+                                      {drawerCourseFilter !== 'ALL' && node.subjectName && (
+                                        <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-orange-50 text-[#CC6B00] border border-orange-200">
+                                          {node.subjectName}
                                         </span>
                                       )}
                                       <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-neutral-200/80 text-neutral-700">

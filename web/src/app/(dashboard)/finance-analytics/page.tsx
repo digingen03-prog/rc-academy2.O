@@ -127,6 +127,9 @@ interface PayoutRecord {
   paidAt: string | null;
   paidBy: string | null;
   entriesCount: number;
+  payPeriods?: string[];
+  subjects?: string[];
+  courses?: string[];
 }
 
 interface LedgerEntry {
@@ -492,6 +495,7 @@ export default function FinanceAnalyticsPage() {
         !ledgerSearchQuery ||
         l.staffName.toLowerCase().includes(ledgerSearchQuery.toLowerCase()) ||
         l.className.toLowerCase().includes(ledgerSearchQuery.toLowerCase()) ||
+        (l.subjectName && l.subjectName.toLowerCase().includes(ledgerSearchQuery.toLowerCase())) ||
         (l.receiptNumber && l.receiptNumber.toLowerCase().includes(ledgerSearchQuery.toLowerCase()));
 
       const matchesStatus = !ledgerStatusFilter || l.status === ledgerStatusFilter;
@@ -500,6 +504,22 @@ export default function FinanceAnalyticsPage() {
       return matchesSearch && matchesStatus && matchesModel;
     });
   }, [ledgerEntries, ledgerSearchQuery, ledgerStatusFilter, ledgerModelFilter]);
+
+  // Filtered payouts for selected month (shows all when selectedMonth === 'ALL')
+  const filteredPayouts = useMemo(() => {
+    if (!selectedMonth || selectedMonth === 'ALL') return payoutsList;
+    return payoutsList.filter((p) => {
+      if (Array.isArray(p.payPeriods) && p.payPeriods.length > 0) {
+        return p.payPeriods.includes(selectedMonth);
+      }
+      const refDate = p.paidAt || p.approvedAt;
+      if (!refDate) return false;
+      const d = new Date(refDate);
+      if (Number.isNaN(d.getTime())) return false;
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      return ym === selectedMonth;
+    });
+  }, [payoutsList, selectedMonth]);
 
   // Access Control Guard
   if (!authLoading && !isSuperAdmin) {
@@ -1124,11 +1144,18 @@ export default function FinanceAnalyticsPage() {
         {/* ==================================================================== */}
         {activeTab === 'payouts' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
                 <h3 className="text-base font-bold text-black">Institutional Payouts & Expense Register</h3>
-                <p className="text-xs text-neutral-500">Official payout certificates, bank references, and audit approvals</p>
+                <p className="text-xs text-neutral-500">
+                  Official payout certificates, cycle subjects, bank references, and audit approvals
+                </p>
               </div>
+              <Badge variant="outline" className="text-[11px] font-semibold bg-neutral-50 border-neutral-200 text-neutral-700">
+                {selectedMonth === 'ALL'
+                  ? `Showing All ${filteredPayouts.length} Payouts`
+                  : `Cycle ${selectedMonth}: ${filteredPayouts.length} Payout(s)`}
+              </Badge>
             </div>
 
             <div className="bg-white rounded-2xl border border-neutral-200 shadow-card overflow-hidden">
@@ -1139,6 +1166,7 @@ export default function FinanceAnalyticsPage() {
                       <th className="py-3 px-4">Payout #</th>
                       <th className="py-3 px-4">Date & Time</th>
                       <th className="py-3 px-4">Staff Member</th>
+                      <th className="py-3 px-4">Cycle & Subjects</th>
                       <th className="py-3 px-4 text-right">Amount (₹)</th>
                       <th className="py-3 px-4">Method & Ref</th>
                       <th className="py-3 px-4">Approved By</th>
@@ -1146,14 +1174,16 @@ export default function FinanceAnalyticsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 text-neutral-800">
-                    {payoutsList.length === 0 ? (
+                    {filteredPayouts.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-neutral-400">
-                          No institutional staff salary payouts generated yet.
+                        <td colSpan={8} className="py-8 text-center text-neutral-400">
+                          {selectedMonth === 'ALL'
+                            ? 'No institutional staff salary payouts generated yet.'
+                            : `No staff salary payouts recorded for cycle ${selectedMonth}.`}
                         </td>
                       </tr>
                     ) : (
-                      payoutsList.map((p) => (
+                      filteredPayouts.map((p) => (
                         <tr key={p.id} className="hover:bg-neutral-50/70 transition-colors">
                           <td className="py-3.5 px-4 font-mono font-bold text-black">{p.payoutNumber}</td>
                           <td className="py-3.5 px-4 font-mono text-neutral-600">
@@ -1162,6 +1192,31 @@ export default function FinanceAnalyticsPage() {
                           <td className="py-3.5 px-4">
                             <span className="font-semibold text-black block">{p.staffName}</span>
                             <span className="text-[11px] text-neutral-400">{p.staffEmail}</span>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-wrap gap-1">
+                              {Array.isArray(p.payPeriods) && p.payPeriods.length > 0 ? (
+                                p.payPeriods.map((pp) => (
+                                  <span
+                                    key={pp}
+                                    className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-700 font-mono text-[10px] font-semibold"
+                                  >
+                                    {pp}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="text-[11px] text-neutral-400">—</span>
+                              )}
+                              {Array.isArray(p.subjects) &&
+                                p.subjects.map((sub) => (
+                                  <span
+                                    key={sub}
+                                    className="px-1.5 py-0.5 rounded bg-orange-50 text-[#CC6B00] border border-orange-200/70 text-[10px] font-semibold"
+                                  >
+                                    {sub}
+                                  </span>
+                                ))}
+                            </div>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono font-bold text-emerald-800 text-sm">
                             ₹{p.totalAmount.toLocaleString()}
