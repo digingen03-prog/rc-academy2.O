@@ -73,6 +73,7 @@ describe('Staff Assigned Students & Dashboard Scoping Regression Suite', () => {
         findFirst: jest.fn(),
         findMany: jest.fn(),
         count: jest.fn(),
+        create: jest.fn(),
       },
       staffCourseAssignment: {
         findMany: jest.fn(),
@@ -81,8 +82,13 @@ describe('Staff Assigned Students & Dashboard Scoping Regression Suite', () => {
         findMany: jest.fn(),
       },
       studentBatchEnrollment: {
-        findMany: jest.fn(),
-        findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        delete: jest.fn(),
       },
       studentAdvance: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -93,9 +99,15 @@ describe('Staff Assigned Students & Dashboard Scoping Regression Suite', () => {
           _sum: { balanceAmount: 8000 },
           _count: 2,
         }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       batch: {
         count: jest.fn().mockResolvedValue(4),
+        findUnique: jest.fn(),
+      },
+      auditLog: {
+        create: jest.fn(),
       },
       class: {
         count: jest.fn().mockResolvedValue(2),
@@ -273,6 +285,162 @@ describe('Staff Assigned Students & Dashboard Scoping Regression Suite', () => {
       expect(metrics.finance).toBeDefined();
       expect(metrics.finance!.totalOutstanding).toBe(8000);
       expect(metrics.activeStudents).toBe(150);
+    });
+  });
+
+  describe('5. All Standard Subjects Expansion & Staff Matching', () => {
+    const std12Subjects = [
+      { id: 'sub-che', name: 'Chemistry', code: '12CHE', classId: 'class-12' },
+      { id: 'sub-mth', name: 'Mathematics', code: '12MTH', classId: 'class-12' },
+      { id: 'sub-phy', name: 'Physics', code: '12PHY', classId: 'class-12' },
+    ];
+
+    it('should expand All Standard Subjects (no subjectId) during admission into per-subject enrollments and bill class once', async () => {
+      mockPrisma.batch.findUnique.mockResolvedValue({
+        id: 'batch-12-a',
+        name: '2026 Morning',
+        classId: 'class-12',
+        class: { id: 'class-12', name: '12th Standard', code: 'STD12', subjects: std12Subjects },
+      });
+      mockPrisma.student.findFirst.mockResolvedValue(null);
+      mockPrisma.student.create.mockImplementation(async ({ data }: any) => ({
+        id: 'stu-new-1',
+        studentCode: data.studentCode,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        batchEnrollments: (data.batchEnrollments?.create || []).map((row: any, i: number) => ({
+          id: `en-${i + 1}`,
+          batchId: row.batchId,
+          subjectId: row.subjectId,
+          isActive: row.isActive,
+        })),
+      }));
+
+      await studentsService.create(
+        {
+          firstName: 'Kavin',
+          lastName: 'Raj',
+          dob: '2008-05-10',
+          gender: 'MALE',
+          enrollments: [{ courseId: 'class-12', batchId: 'batch-12-a' }],
+        } as any,
+        'admin-user-uuid-3',
+      );
+
+      expect(mockPrisma.student.create).toHaveBeenCalledTimes(1);
+      const createArg = mockPrisma.student.create.mock.calls[0][0];
+      expect(createArg.data.batchEnrollments.create).toEqual([
+        { batchId: 'batch-12-a', subjectId: 'sub-che', isActive: true },
+        { batchId: 'batch-12-a', subjectId: 'sub-mth', isActive: true },
+        { batchId: 'batch-12-a', subjectId: 'sub-phy', isActive: true },
+      ]);
+      // Single consolidated Standard invoice even though 3 subject enrollments were created
+      expect(mockFeesService.createCourseInvoiceForEnrollment).toHaveBeenCalledTimes(1);
+      expect(mockFeesService.createCourseInvoiceForEnrollment).toHaveBeenCalledWith(
+        'en-1',
+        'MONTHLY',
+        'admin-user-uuid-3',
+      );
+    });
+
+    it('should expand All Standard Subjects when adding an enrollment to an existing student', async () => {
+      mockPrisma.student.findUnique.mockResolvedValue({ id: 'stu-1', fullName: 'Kavin Raj' });
+      mockPrisma.batch.findUnique.mockResolvedValue({
+        id: 'batch-12-a',
+        name: '2026 Morning',
+        classId: 'class-12',
+        class: { id: 'class-12', name: '12th Standard', code: 'STD12', subjects: std12Subjects },
+      });
+      mockPrisma.studentBatchEnrollment.findFirst.mockResolvedValue(null);
+      mockPrisma.studentBatchEnrollment.findMany.mockResolvedValue([]);
+      let createdIdx = 0;
+      mockPrisma.studentBatchEnrollment.create.mockImplementation(async ({ data }: any) => ({
+        id: `en-added-${++createdIdx}`,
+        ...data,
+      }));
+
+      await studentsService.enrollInBatch(
+        'stu-1',
+        { courseId: 'class-12', batchId: 'batch-12-a' } as any,
+        'admin-user-uuid-3',
+      );
+
+      expect(mockPrisma.studentBatchEnrollment.updateMany).toHaveBeenCalledWith({
+        where: {
+          studentId: 'stu-1',
+          batchId: 'batch-12-a',
+          subjectId: null,
+          isActive: true,
+        },
+        data: expect.objectContaining({ isActive: false }),
+      });
+      expect(mockPrisma.studentBatchEnrollment.create).toHaveBeenCalledTimes(3);
+      expect(
+        mockPrisma.studentBatchEnrollment.create.mock.calls.map((c: any) => c[0].data.subjectId),
+      ).toEqual(['sub-che', 'sub-mth', 'sub-phy']);
+      expect(mockFeesService.createCourseInvoiceForEnrollment).toHaveBeenCalledTimes(1);
+    });
+
+    it('should expand All Standard Subjects when editing an enrollment without duplicating existing active subjects', async () => {
+      mockPrisma.studentBatchEnrollment.findUnique.mockResolvedValue({
+        id: 'en-null',
+        studentId: 'stu-1',
+        batchId: 'batch-12-a',
+        subjectId: null,
+        batch: { id: 'batch-12-a', classId: 'class-12', class: { id: 'class-12' } },
+      });
+      mockPrisma.batch.findUnique.mockResolvedValue({
+        id: 'batch-12-a',
+        name: '2026 Morning',
+        classId: 'class-12',
+        class: { id: 'class-12', name: '12th Standard', code: 'STD12', subjects: std12Subjects },
+      });
+      // Student already had Chemistry active on another enrollment row
+      mockPrisma.studentBatchEnrollment.findMany.mockResolvedValue([
+        { id: 'en-che-existing', studentId: 'stu-1', batchId: 'batch-12-a', subjectId: 'sub-che', isActive: true },
+      ]);
+      mockPrisma.studentBatchEnrollment.findFirst.mockImplementation(async ({ where }: any) => {
+        if (where.subjectId === 'sub-che') {
+          return { id: 'en-che-existing', studentId: 'stu-1', batchId: 'batch-12-a', subjectId: 'sub-che', isActive: true };
+        }
+        return null;
+      });
+      mockPrisma.studentBatchEnrollment.update.mockResolvedValue({
+        id: 'en-null',
+        batchId: 'batch-12-a',
+        subjectId: 'sub-mth',
+        isActive: true,
+      });
+      mockPrisma.studentBatchEnrollment.create.mockImplementation(async ({ data }: any) => ({
+        id: 'en-phy-new',
+        ...data,
+      }));
+
+      await studentsService.updateEnrollment(
+        'stu-1',
+        'en-null',
+        { subjectId: '' } as any,
+        'admin-user-uuid-3',
+      );
+
+      // Existing row updated to first non-active subject (Mathematics)
+      expect(mockPrisma.studentBatchEnrollment.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'en-null' },
+          data: expect.objectContaining({ subjectId: 'sub-mth', isActive: true }),
+        }),
+      );
+      // Physics created, Chemistry skipped because it was already active
+      expect(mockPrisma.studentBatchEnrollment.create).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.studentBatchEnrollment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            studentId: 'stu-1',
+            batchId: 'batch-12-a',
+            subjectId: 'sub-phy',
+          }),
+        }),
+      );
     });
   });
 });

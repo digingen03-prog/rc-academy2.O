@@ -395,14 +395,32 @@ export class StudentsService {
     }
 
     const validatedBatches: any[] = [];
-    for (const en of targetEnrollments) {
-      const b = await this.prisma.batch.findUnique({
-        where: { id: en.batchId },
-        include: { class: { include: { subjects: true } } },
-      });
-      if (!b) {
-        throw new NotFoundException(`Batch with ID ${en.batchId} not found`);
+    const validatedBatchMap = new Map<string, any>();
+    const expandedEnrollments: Array<{ batchId: string; courseId: string; subjectId: string | null }> = [];
+    const expandedKeys = new Set<string>();
+
+    const pushExpandedEnrollment = (batchId: string, courseId: string, subjectId: string | null) => {
+      const key = `${batchId}_${subjectId || 'NONE'}`;
+      if (!expandedKeys.has(key)) {
+        expandedKeys.add(key);
+        expandedEnrollments.push({ batchId, courseId, subjectId });
       }
+    };
+
+    for (const en of targetEnrollments) {
+      let b = validatedBatchMap.get(en.batchId);
+      if (!b) {
+        b = await this.prisma.batch.findUnique({
+          where: { id: en.batchId },
+          include: { class: { include: { subjects: true } } },
+        });
+        if (!b) {
+          throw new NotFoundException(`Batch with ID ${en.batchId} not found`);
+        }
+        validatedBatchMap.set(b.id, b);
+        validatedBatches.push(b);
+      }
+
       if (en.courseId && b.classId !== en.courseId) {
         throw new BadRequestException(
           `Batch '${b.name}' belongs to course '${b.class.name}' (${b.class.code}), not the requested course ID`,
@@ -415,8 +433,15 @@ export class StudentsService {
             `Subject does not belong to course '${b.class.name}' (${b.class.code})`,
           );
         }
+        pushExpandedEnrollment(en.batchId, b.classId, en.subjectId);
+      } else if (b.class?.subjects && b.class.subjects.length > 0) {
+        // "All Standard Subjects": expand to every subject in the course so subject-assigned staff and fee rules match accurately
+        for (const sub of b.class.subjects) {
+          pushExpandedEnrollment(en.batchId, b.classId, sub.id);
+        }
+      } else {
+        pushExpandedEnrollment(en.batchId, b.classId, null);
       }
-      validatedBatches.push(b);
     }
 
     // 2. Generate or validate codes
@@ -482,7 +507,7 @@ export class StudentsService {
           referralSource: dto.referralSource && dto.referralSource.trim() ? dto.referralSource.trim() : null,
           alternativePhone: dto.alternativePhone && dto.alternativePhone.trim() ? dto.alternativePhone.trim() : null,
           batchEnrollments: {
-            create: targetEnrollments.map((en) => ({
+            create: expandedEnrollments.map((en) => ({
               batchId: en.batchId,
               subjectId: en.subjectId || null,
               isActive: true,
@@ -607,8 +632,8 @@ export class StudentsService {
           details: {
             studentCode: student.studentCode,
             attendanceCode,
-            enrollmentCount: targetEnrollments.length,
-            batchIds: targetEnrollments.map((t) => t.batchId),
+            enrollmentCount: expandedEnrollments.length,
+            batchIds: Array.from(new Set(expandedEnrollments.map((t) => t.batchId))),
           },
         },
       });
@@ -636,7 +661,8 @@ export class StudentsService {
     const enrollmentsToBill = (createdStudentResult.student as any)?.batchEnrollments || [];
     const billedClassIds = new Set<string>();
     for (const en of enrollmentsToBill) {
-      const classId = en.batch?.classId || en.batch?.class?.id || en.batchId;
+      const resolvedBatch = validatedBatchMap.get(en.batchId);
+      const classId = en.batch?.classId || en.batch?.class?.id || resolvedBatch?.classId || en.batchId;
       if (classId && billedClassIds.has(classId)) continue;
       if (classId) billedClassIds.add(classId);
       try {
@@ -739,6 +765,80 @@ export class StudentsService {
     return this.findOne(id);
   }
 
+  private async upsertBatchEnrollmentTx(
+    tx: any,
+    params: {
+      studentId: string;
+      batchId: string;
+      classId: string;
+      subjectId: string | null;
+      allowMultipleInCourse?: boolean;
+      startDate?: Date;
+    },
+  ) {
+    const { studentId, batchId, classId, subjectId, allowMultipleInCourse, startDate } = params;
+
+    const existingInBatch = await tx.studentBatchEnrollment.findFirst({
+      where: {
+        studentId,
+        batchId,
+        subjectId,
+      },
+    });
+
+    if (existingInBatch && existingInBatch.isActive) {
+      return existingInBatch;
+    }
+
+    if (!allowMultipleInCourse) {
+      const activeEnrollmentsInCourse = await tx.studentBatchEnrollment.findMany({
+        where: {
+          studentId,
+          isActive: true,
+          batch: { classId },
+          subjectId,
+        },
+      });
+
+      for (const enc of activeEnrollmentsInCourse) {
+        await tx.studentBatchEnrollment.update({
+          where: { id: enc.id },
+          data: { isActive: false, endDate: new Date() },
+        });
+      }
+    }
+
+    if (existingInBatch) {
+      return tx.studentBatchEnrollment.update({
+        where: { id: existingInBatch.id },
+        data: {
+          isActive: true,
+          startDate: startDate || new Date(),
+          endDate: null,
+          subjectId: subjectId || existingInBatch.subjectId || null,
+        },
+        include: {
+          batch: { include: { class: true } },
+          subject: true,
+        },
+      });
+    }
+
+    return tx.studentBatchEnrollment.create({
+      data: {
+        studentId,
+        batchId,
+        subjectId,
+        isActive: true,
+        ...(startDate ? { startDate } : {}),
+      },
+      include: {
+        batch: { include: { class: true } },
+        subject: true,
+      },
+    });
+  }
+
   async enrollInBatch(studentId: string, dto: EnrollStudentDto, actorId?: string) {
     const student = await this.prisma.student.findUnique({
       where: { id: studentId },
@@ -749,7 +849,7 @@ export class StudentsService {
 
     const batch = await this.prisma.batch.findUnique({
       where: { id: dto.batchId },
-      include: { class: true },
+      include: { class: { include: { subjects: true } } },
     });
     if (!batch) {
       throw new NotFoundException(`Batch ${dto.batchId} not found`);
@@ -761,87 +861,58 @@ export class StudentsService {
       );
     }
 
+    const classSubjects = batch.class?.subjects || [];
+    const targetSubjectIds: Array<string | null> = dto.subjectId
+      ? [dto.subjectId]
+      : classSubjects.length > 0
+        ? classSubjects.map((s) => s.id)
+        : [null];
+
     const result = await this.prisma.$transaction(async (tx) => {
-      // Check existing active enrollment for this offering
-      const existingInBatch = await tx.studentBatchEnrollment.findFirst({
-        where: {
-          studentId,
-          batchId: dto.batchId,
-          subjectId: dto.subjectId || null,
-        },
-      });
-
-      if (existingInBatch && existingInBatch.isActive) {
-        return existingInBatch;
-      }
-
-      // Deactivate older active enrollments under the same course for the same subject if switching batches
-      if (!dto.allowMultipleInCourse) {
-        const whereOlder: any = {
-          studentId,
-          isActive: true,
-          batch: { classId: batch.classId },
-          subjectId: dto.subjectId || null,
-        };
-
-        const activeEnrollmentsInCourse = await tx.studentBatchEnrollment.findMany({
-          where: whereOlder,
-        });
-
-        for (const enc of activeEnrollmentsInCourse) {
-          await tx.studentBatchEnrollment.update({
-            where: { id: enc.id },
-            data: { isActive: false, endDate: new Date() },
-          });
-        }
-      }
-
-      let enrollment;
-      if (existingInBatch) {
-        enrollment = await tx.studentBatchEnrollment.update({
-          where: { id: existingInBatch.id },
-          data: {
-            isActive: true,
-            startDate: new Date(),
-            endDate: null,
-            subjectId: dto.subjectId || existingInBatch.subjectId || null,
-          },
-          include: {
-            batch: { include: { class: true } },
-            subject: true,
-          },
-        });
-      } else {
-        enrollment = await tx.studentBatchEnrollment.create({
-          data: {
+      // When expanding "All Standard Subjects" to specific subjects, close any legacy null-subject placeholder row in this batch
+      if (!dto.subjectId && classSubjects.length > 0) {
+        await tx.studentBatchEnrollment.updateMany({
+          where: {
             studentId,
             batchId: dto.batchId,
-            subjectId: dto.subjectId || null,
+            subjectId: null,
             isActive: true,
           },
-          include: {
-            batch: { include: { class: true } },
-            subject: true,
-          },
+          data: { isActive: false, endDate: new Date() },
         });
       }
+
+      const createdOrUpdated: any[] = [];
+      for (const targetSubId of targetSubjectIds) {
+        const enc = await this.upsertBatchEnrollmentTx(tx, {
+          studentId,
+          batchId: dto.batchId,
+          classId: batch.classId,
+          subjectId: targetSubId,
+          allowMultipleInCourse: dto.allowMultipleInCourse,
+        });
+        createdOrUpdated.push(enc);
+      }
+
+      const primaryEnrollment = createdOrUpdated[0];
 
       await tx.auditLog.create({
         data: {
           actorId,
           action: 'STUDENT_ENROLLMENT_CHANGE',
           entityType: 'StudentBatchEnrollment',
-          entityId: enrollment.id,
+          entityId: primaryEnrollment.id,
           details: {
             studentId,
             newBatchId: dto.batchId,
             courseId: batch.classId,
             subjectId: dto.subjectId || null,
+            expandedSubjectIds: targetSubjectIds.filter(Boolean),
           },
         },
       });
 
-      return enrollment;
+      return primaryEnrollment;
     });
 
     // Auto-generate or sync course fee invoice for the student's Standard
@@ -874,7 +945,7 @@ export class StudentsService {
     const targetBatchId = dto.batchId || existing.batchId;
     const targetBatch = await this.prisma.batch.findUnique({
       where: { id: targetBatchId },
-      include: { class: true },
+      include: { class: { include: { subjects: true } } },
     });
     if (!targetBatch) {
       throw new NotFoundException(`Batch ${targetBatchId} not found`);
@@ -911,14 +982,45 @@ export class StudentsService {
 
     const oldClassId = existing.batch.classId;
     const newClassId = targetBatch.classId;
+    const targetClassSubjects = targetBatch.class?.subjects || [];
+    const shouldExpandAllSubjects = targetSubjectId === null && targetClassSubjects.length > 0;
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      let resolvedPrimarySubjectId: string | null = targetSubjectId;
+      let remainingSubjectIds: string[] = [];
+
+      if (shouldExpandAllSubjects) {
+        const allSubjectIds = targetClassSubjects.map((s) => s.id);
+        const existingOtherEnrollments = await tx.studentBatchEnrollment.findMany({
+          where: {
+            id: { not: enrollmentId },
+            studentId,
+            batchId: targetBatchId,
+            subjectId: { in: allSubjectIds },
+          },
+        });
+        const activeOtherSubjectIds = new Set(
+          existingOtherEnrollments.filter((e) => e.isActive).map((e) => e.subjectId),
+        );
+
+        const availablePrimary =
+          allSubjectIds.find((subId) => !activeOtherSubjectIds.has(subId)) || null;
+        if (!availablePrimary) {
+          throw new ConflictException(
+            'This student is already actively enrolled in all subjects for the selected course and batch.',
+          );
+        }
+
+        resolvedPrimarySubjectId = availablePrimary;
+        remainingSubjectIds = allSubjectIds.filter((subId) => subId !== resolvedPrimarySubjectId);
+      }
+
       const conflict = await tx.studentBatchEnrollment.findFirst({
         where: {
           id: { not: enrollmentId },
           studentId,
           batchId: targetBatchId,
-          subjectId: targetSubjectId,
+          subjectId: resolvedPrimarySubjectId,
         },
       });
 
@@ -942,7 +1044,7 @@ export class StudentsService {
         where: { id: enrollmentId },
         data: {
           batchId: targetBatchId,
-          subjectId: targetSubjectId,
+          subjectId: resolvedPrimarySubjectId,
           isActive: true,
           endDate: null,
           ...(parsedStartDate ? { startDate: parsedStartDate } : {}),
@@ -962,6 +1064,19 @@ export class StudentsService {
           },
         },
       });
+
+      if (remainingSubjectIds.length > 0) {
+        for (const subId of remainingSubjectIds) {
+          await this.upsertBatchEnrollmentTx(tx, {
+            studentId,
+            batchId: targetBatchId,
+            classId: newClassId,
+            subjectId: subId,
+            allowMultipleInCourse: true,
+            startDate: parsedStartDate,
+          });
+        }
+      }
 
       // Keep unpaid invoices synchronized cleanly without touching paid or partially paid history
       if (oldClassId !== newClassId) {
@@ -1003,7 +1118,7 @@ export class StudentsService {
           },
           data: {
             batchId: targetBatchId,
-            subjectId: targetSubjectId,
+            subjectId: resolvedPrimarySubjectId,
           },
         });
       }
@@ -1024,7 +1139,10 @@ export class StudentsService {
             updated: {
               courseId: newClassId,
               batchId: targetBatchId,
-              subjectId: targetSubjectId,
+              subjectId: resolvedPrimarySubjectId,
+              ...(remainingSubjectIds.length > 0
+                ? { expandedSubjectIds: [resolvedPrimarySubjectId, ...remainingSubjectIds] }
+                : {}),
             },
           },
         },

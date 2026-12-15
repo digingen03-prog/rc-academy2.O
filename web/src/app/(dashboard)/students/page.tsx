@@ -3049,7 +3049,7 @@ export default function StudentsPage() {
                       2. Course & Cohort Allocations (Multi-Course Enrollment) <span className="text-rose-500">*</span>
                     </h3>
                     <p className="text-xs text-neutral-500 mt-0.5">
-                      Students can be enrolled simultaneously in multiple courses (e.g., standard curricula & elective subjects).
+                      Students can be enrolled in specific subjects or select All Standard Subjects to enroll in every subject of that standard and match its assigned staff.
                     </p>
                   </div>
                   <button
@@ -3108,7 +3108,7 @@ export default function StudentsPage() {
                               onChange={(e) => updateEnrollmentRow(idx, 'subjectId', e.target.value)}
                               className="w-full px-3 py-2 text-xs sm:text-sm bg-neutral-50 border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] focus:border-[#FF8500] focus:bg-white"
                             >
-                              <option value="">All Standard Subjects</option>
+                              <option value="">All Standard Subjects (Enrolls All Subjects)</option>
                               {rowCourse.subjects.map((sub) => (
                                 <option key={sub.id} value={sub.id}>
                                   {sub.name} ({sub.code})
@@ -5934,7 +5934,7 @@ export default function StudentsPage() {
                                           }
                                           className="w-full px-2.5 py-2 text-xs bg-white border border-neutral-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
                                         >
-                                          <option value="">All Standard Subjects</option>
+                                          <option value="">All Standard Subjects (Enrolls All Subjects)</option>
                                           {courses
                                             .find((c) => c.id === editEnrollmentForm.courseId)
                                             ?.subjects?.map((sub) => (
@@ -6159,7 +6159,7 @@ export default function StudentsPage() {
                                   }
                                   className="w-full px-3 py-2 text-xs bg-white border border-neutral-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#FF8500] disabled:bg-neutral-100"
                                 >
-                                  <option value="">All Standard Subjects</option>
+                                  <option value="">All Standard Subjects (Enrolls All Subjects)</option>
                                   {courses
                                     .find((c) => c.id === newEnrollment.courseId)
                                     ?.subjects?.map((sub) => (
