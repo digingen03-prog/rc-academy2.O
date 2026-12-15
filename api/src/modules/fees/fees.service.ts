@@ -1043,7 +1043,8 @@ export class FeesService {
 
     const resolvedClassId = dto.classId || enrollment?.batch.classId || null;
     const resolvedBatchId = dto.batchId || enrollment?.batchId || null;
-    const resolvedSubjectId = dto.subjectId || enrollment?.subjectId || null;
+    const resolvedSubjectId =
+      dto.subjectId !== undefined ? dto.subjectId || null : enrollment?.subjectId || null;
 
     // Snapshot configuration details
     let configurationSnapshot: any = null;
@@ -1300,7 +1301,7 @@ export class FeesService {
         enrollmentId: primaryEn.id,
         classId,
         batchId: primaryEn.batchId,
-        subjectId: subjectIds.length === 1 ? subjectIds[0] : undefined,
+        subjectId: subjectIds.length === 1 ? subjectIds[0] : null,
         courseFeeConfigId: config.id,
         billingPeriod: effectiveBillingPeriod,
         totalAmount: config.amount.toNumber(),

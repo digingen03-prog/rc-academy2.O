@@ -684,22 +684,186 @@ export function doesStudentEnrollmentsMatchAssignment(
   });
 }
 
+export interface InvoiceScopeResolutionOptions {
+  enrolledSubjectCount?: number;
+  classId?: string | null;
+  studentTier?: StudentTier | null;
+  feeConfigs?: any[];
+  hasDistinctSubjectInvoicesInClass?: boolean;
+}
+
+/**
+ * Resolves true net payable on an invoice whether discounts were subtracted from
+ * `totalAmount` on adjustment/collection (`totalAmount = net`) or kept gross (`totalAmount - discountAmount`).
+ */
+export function getInvoiceNetPayable(
+  invoice:
+    | {
+        totalAmount?: unknown;
+        discountAmount?: unknown;
+        paidAmount?: unknown;
+        balanceAmount?: unknown;
+        status?: string | null;
+      }
+    | null
+    | undefined,
+): number {
+  if (!invoice) return 0;
+  const hasPaidAndBalance =
+    invoice.paidAmount !== undefined &&
+    invoice.paidAmount !== null &&
+    invoice.balanceAmount !== undefined &&
+    invoice.balanceAmount !== null;
+
+  if (hasPaidAndBalance) {
+    const paidPlusBalance = Number(invoice.paidAmount || 0) + Number(invoice.balanceAmount || 0);
+    if (paidPlusBalance > 0 || invoice.status === 'PAID') {
+      return Math.max(0, paidPlusBalance);
+    }
+  }
+
+  return Math.max(0, Number(invoice.totalAmount || 0) - Number(invoice.discountAmount || 0));
+}
+
+export function getInvoiceGrossAmount(
+  invoice:
+    | {
+        totalAmount?: unknown;
+        discountAmount?: unknown;
+        paidAmount?: unknown;
+        balanceAmount?: unknown;
+        status?: string | null;
+      }
+    | null
+    | undefined,
+): number {
+  if (!invoice) return 0;
+  const net = getInvoiceNetPayable(invoice);
+  const disc = Math.max(0, Number(invoice.discountAmount || 0));
+  return Math.max(Number(invoice.totalAmount || 0), net + disc);
+}
+
+/**
+ * Extracts explicit single-subject scope from an invoice ONLY when it genuinely targets one
+ * standalone subject. Legacy/consolidated multi-subject invoices (whose `subjectId` or single
+ * line fell back to the student's first enrollment) return `null` (class-wide across the
+ * student's enrolled subjects in that Standard).
+ */
+export function resolveEffectiveInvoiceSubjectId(
+  invoice:
+    | {
+        classId?: string | null;
+        subjectId?: string | null;
+        courseFeeConfigId?: string | null;
+        totalAmount?: unknown;
+        discountAmount?: unknown;
+        paidAmount?: unknown;
+        balanceAmount?: unknown;
+        status?: string | null;
+        configurationSnapshot?: any;
+        lines?: Array<{ subjectId?: string | null; description?: string | null }>;
+      }
+    | null
+    | undefined,
+  options?: InvoiceScopeResolutionOptions,
+): string | null {
+  if (!invoice) return null;
+
+  const lines = Array.isArray(invoice.lines) ? invoice.lines : [];
+  const lineSubjects = Array.from(
+    new Set(lines.map((l) => l?.subjectId).filter(Boolean) as string[]),
+  );
+  if (lineSubjects.length >= 2) {
+    return null;
+  }
+
+  const rawSubjectId = invoice.subjectId || (lineSubjects.length === 1 ? lineSubjects[0] : null);
+  if (!rawSubjectId) {
+    return null;
+  }
+
+  // 1. Line description explicitly lists "All Subjects" or multiple comma-separated subjects: e.g. "(Chemistry, Mathematics)"
+  for (const line of lines) {
+    const desc = String(line?.description || '');
+    if (!desc) continue;
+    if (/all\s+subjects/i.test(desc)) {
+      return null;
+    }
+    const parenGroups = desc.match(/\(([^)]+)\)/g) || [];
+    if (parenGroups.some((g) => g.includes(','))) {
+      return null;
+    }
+  }
+
+  // 2. Invoice config snapshot or CourseFeeConfig indicates a class-wide/multi-subject package rule
+  const enrolledSubjectCount = options?.enrolledSubjectCount ?? 0;
+  const cfgSnap = invoice.configurationSnapshot?.configSnapshot;
+  const linkedCfg =
+    cfgSnap ||
+    (invoice.courseFeeConfigId && Array.isArray(options?.feeConfigs)
+      ? options!.feeConfigs!.find((c: any) => c.id === invoice.courseFeeConfigId)
+      : null);
+
+  if (linkedCfg && !linkedCfg.subjectId && enrolledSubjectCount >= 2) {
+    return null;
+  }
+
+  // 3. When a student is enrolled in >= 2 subjects without separate per-subject invoices in that
+  // class/cycle, a single invoice whose gross fee meets or exceeds the multi-subject tier fee is
+  // consolidated across all enrolled subjects (not restricted to the legacy fallback subjectId).
+  if (
+    enrolledSubjectCount >= 2 &&
+    !options?.hasDistinctSubjectInvoicesInClass &&
+    Array.isArray(options?.feeConfigs) &&
+    options!.feeConfigs!.length > 0
+  ) {
+    const classId = invoice.classId || options?.classId;
+    const tier: StudentTier =
+      options?.studentTier || (enrolledSubjectCount === 2 ? 'TWO_SUBJECTS' : 'ALL');
+    const consolidatedFee = resolveStudentFeeForTier(options.feeConfigs, classId, tier, null);
+    const singleFee = resolveStudentFeeForTier(options.feeConfigs, classId, 'SINGLE', rawSubjectId);
+    const gross = getInvoiceGrossAmount(invoice);
+    if (consolidatedFee > singleFee && gross >= consolidatedFee) {
+      return null;
+    }
+  }
+
+  return rawSubjectId;
+}
+
 /**
  * Checks whether an invoice's explicit subject scope matches a staff assignment.
- * - If the invoice (or all its lines) targets a single explicit subjectId, it only matches
+ * - If the invoice genuinely targets a single explicit subjectId, it only matches
  *   assignments for that same subjectId (or class-wide assignments with subjectId = null).
- * - Package/multi-subject invoices without a single subjectId match any assignment in that class.
+ * - Consolidated/multi-subject invoices (or legacy fallback-tagged consolidated invoices)
+ *   match any assignment in that class covering the student's enrolled subjects.
  */
 export function doesInvoiceScopeMatchAssignment(
-  invoice: { subjectId?: string | null; lines?: Array<{ subjectId?: string | null }> } | null | undefined,
+  invoice:
+    | {
+        classId?: string | null;
+        subjectId?: string | null;
+        courseFeeConfigId?: string | null;
+        totalAmount?: unknown;
+        discountAmount?: unknown;
+        paidAmount?: unknown;
+        balanceAmount?: unknown;
+        status?: string | null;
+        configurationSnapshot?: any;
+        lines?: Array<{ subjectId?: string | null; description?: string | null }>;
+      }
+    | null
+    | undefined,
   assignSubjectId?: string | null,
+  options?: InvoiceScopeResolutionOptions,
 ): boolean {
   if (!invoice || !assignSubjectId) {
     return true;
   }
 
-  if (invoice.subjectId) {
-    return invoice.subjectId === assignSubjectId;
+  const effectiveSubjectId = resolveEffectiveInvoiceSubjectId(invoice, options);
+  if (effectiveSubjectId) {
+    return effectiveSubjectId === assignSubjectId;
   }
 
   const lineSubjects = Array.from(
@@ -709,8 +873,7 @@ export function doesInvoiceScopeMatchAssignment(
         .filter(Boolean) as string[],
     ),
   );
-
-  if (lineSubjects.length > 0) {
+  if (lineSubjects.length >= 2) {
     return lineSubjects.includes(assignSubjectId);
   }
 

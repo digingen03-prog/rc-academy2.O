@@ -5,6 +5,8 @@ import {
   calculateStaffSettlement,
   ValidationError,
   CompensationRule,
+  getInvoiceNetPayable,
+  resolveEffectiveInvoiceSubjectId,
 } from './staff-settlement.helper';
 
 describe('StaffSettlementHelper Unit Tests', () => {
@@ -453,6 +455,85 @@ describe('StaffSettlementHelper Unit Tests', () => {
 
     expect(validated.courseAssignments).toHaveLength(1);
     expect(validated.courseAssignments[0].subjectId).toBe('subject-uuid-phy');
+  });
+
+  it('T15: treats consolidated multi-subject invoices with legacy single subjectId fallback as class-wide and resolves net payable after fee adjustments', () => {
+    const feeConfigs = [
+      { id: 'cfg-all', classId: 'cls-12', subjectId: null, name: '12th All Subjects', amount: 5000, allowedDiscounts: [{ tier: 'ALL', type: 'ALL_SUBJECTS_BUNDLE', amount: 0 }] },
+      { id: 'cfg-two', classId: 'cls-12', subjectId: null, name: '12th 2 Subjects', amount: 3600, allowedDiscounts: [{ tier: 'TWO_SUBJECTS', type: 'TWO_SUBJECTS_BUNDLE', amount: 0 }] },
+      { id: 'cfg-one', classId: 'cls-12', subjectId: 'sub-che', name: 'Chemistry Only', amount: 1800, allowedDiscounts: [] },
+    ];
+
+    // Consolidated "(All Subjects Standard)" invoice erroneously tagged with sub-che
+    expect(
+      resolveEffectiveInvoiceSubjectId(
+        {
+          classId: 'cls-12',
+          subjectId: 'sub-che',
+          totalAmount: 5000,
+          discountAmount: 0,
+          paidAmount: 5000,
+          balanceAmount: 0,
+          lines: [{ subjectId: 'sub-che', description: '12th Standard (All Subjects Standard) [MONTHLY]' }],
+        },
+        { enrolledSubjectCount: 3, classId: 'cls-12', studentTier: 'ALL', feeConfigs },
+      ),
+    ).toBeNull();
+
+    // Consolidated 2-subject invoice paid for ₹3,600 whose single line only mentions Chemistry
+    expect(
+      resolveEffectiveInvoiceSubjectId(
+        {
+          classId: 'cls-12',
+          subjectId: null,
+          totalAmount: 3600,
+          discountAmount: 0,
+          paidAmount: 3600,
+          balanceAmount: 0,
+          lines: [{ subjectId: 'sub-che', description: '12th Standard - Batch A 2025-2026 (Chemistry) [November 2026]' }],
+        },
+        {
+          enrolledSubjectCount: 2,
+          classId: 'cls-12',
+          studentTier: 'TWO_SUBJECTS',
+          feeConfigs,
+          hasDistinctSubjectInvoicesInClass: false,
+        },
+      ),
+    ).toBeNull();
+
+    // Discounted invoice where discount was already deducted from totalAmount (₹3600 - ₹1800 = ₹1800)
+    expect(
+      getInvoiceNetPayable({
+        totalAmount: 1800,
+        discountAmount: 1800,
+        paidAmount: 1800,
+        balanceAmount: 0,
+        status: 'PAID',
+      }),
+    ).toBe(1800);
+
+    // Genuine standalone single-subject invoice stays scoped to that single subject
+    expect(
+      resolveEffectiveInvoiceSubjectId(
+        {
+          classId: 'cls-12',
+          subjectId: 'sub-che',
+          totalAmount: 1800,
+          discountAmount: 0,
+          paidAmount: 1800,
+          balanceAmount: 0,
+          lines: [{ subjectId: 'sub-che', description: '12th Standard (Chemistry) [November 2026]' }],
+        },
+        {
+          enrolledSubjectCount: 2,
+          classId: 'cls-12',
+          studentTier: 'TWO_SUBJECTS',
+          feeConfigs,
+          hasDistinctSubjectInvoicesInClass: true,
+        },
+      ),
+    ).toBe('sub-che');
   });
 });
 

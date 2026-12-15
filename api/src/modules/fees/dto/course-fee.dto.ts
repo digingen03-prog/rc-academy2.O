@@ -38,7 +38,7 @@ export class CreateCourseFeeConfigDto {
 
   @IsOptional()
   @IsString()
-  subjectId?: string;
+  subjectId?: string | null;
 
   @IsOptional()
   @IsString()
@@ -118,7 +118,7 @@ export class UpdateCourseFeeConfigDto {
 
   @IsOptional()
   @IsString()
-  subjectId?: string;
+  subjectId?: string | null;
 
   @IsOptional()
   @IsString()
@@ -199,7 +199,7 @@ export class CourseInvoiceLineDto {
 
   @IsOptional()
   @IsString()
-  subjectId?: string;
+  subjectId?: string | null;
 }
 
 export class CreateCourseInvoiceDto {
@@ -217,7 +217,7 @@ export class CreateCourseInvoiceDto {
 
   @IsOptional()
   @IsString()
-  subjectId?: string;
+  subjectId?: string | null;
 
   @IsOptional()
   @IsString()

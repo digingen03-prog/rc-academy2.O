@@ -744,6 +744,181 @@ describe('Staff Settlements Integration Suite (I1 - I4)', () => {
       expect(Number(phyLedger.studentFeePaid)).toBe(2000);
       expect(Number(chemLedger.studentFeePaid)).toBe(0);
     });
+
+    it('I8: credits all enrolled subject teachers for consolidated November payments even when legacy invoices carry one subjectId or mid-payment discount', async () => {
+      const accrualRows: any[] = [];
+      const feeConfigs = [
+        {
+          id: 'cfg-two',
+          classId: 'cls-12',
+          subjectId: null,
+          name: '12th 2 Subjects',
+          amount: new Decimal(3600),
+          allowedDiscounts: [{ tier: 'TWO_SUBJECTS', type: 'TWO_SUBJECTS_BUNDLE', amount: 0 }],
+          isActive: true,
+        },
+        {
+          id: 'cfg-che',
+          classId: 'cls-12',
+          subjectId: 'sub-che',
+          name: 'Chemistry Single',
+          amount: new Decimal(1800),
+          allowedDiscounts: [],
+          isActive: true,
+        },
+      ];
+
+      const adbulAssign = {
+        id: 'assign-adbul-math',
+        userId: 'staff-adbul',
+        classId: 'cls-12',
+        subjectId: 'sub-math',
+        batchId: null,
+        isActive: true,
+        staffSharePercentage: 35,
+        compensationRule: {
+          mode: 'STUDENT_TIER_BASED',
+          config: {
+            allSubjects: { type: 'FIXED_AMOUNT', value: 1166 },
+            twoSubjects: { type: 'PERCENTAGE', value: 35, percentageBasis: 'PAID_AMOUNT' },
+            singleSubject: { type: 'FIXED_AMOUNT', value: 600 },
+          },
+        },
+        user: { id: 'staff-adbul', firstName: 'Adbul', lastName: '.', compensationModel: 'REVENUE_SHARING' },
+        class: { id: 'cls-12', name: '12th Standard' },
+        subject: { id: 'sub-math', name: 'Mathematics' },
+      };
+
+      const stuGousik = { id: 'stu-gousik', firstName: 'S.Gousik', lastName: '-', status: 'ACTIVE', studentCode: 'STU-1' };
+      const stuHarini = { id: 'stu-harini', firstName: 'Harini', lastName: 'D', status: 'ACTIVE', studentCode: 'STU-2' };
+
+      const enrollments = [
+        { studentId: 'stu-gousik', isActive: true, batchId: 'b-12', subjectId: 'sub-che', student: stuGousik, batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-che', name: 'Chemistry' } },
+        { studentId: 'stu-gousik', isActive: true, batchId: 'b-12', subjectId: 'sub-math', student: stuGousik, batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-math', name: 'Mathematics' } },
+        { studentId: 'stu-harini', isActive: true, batchId: 'b-12', subjectId: 'sub-che', student: stuHarini, batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-che', name: 'Chemistry' } },
+        { studentId: 'stu-harini', isActive: true, batchId: 'b-12', subjectId: 'sub-math', student: stuHarini, batch: { id: 'b-12', classId: 'cls-12', class: { id: 'cls-12', name: '12th Standard' } }, subject: { id: 'sub-math', name: 'Mathematics' } },
+      ];
+
+      // Gousik: consolidated ₹3,600 invoice whose line only mentions Chemistry; paid in Dec for [Cycle: November 2026]
+      const invGousik = {
+        id: 'inv-gousik',
+        invoiceNumber: 'INV-2026-00083',
+        studentId: 'stu-gousik',
+        classId: 'cls-12',
+        subjectId: null,
+        billingPeriod: 'November 2026',
+        totalAmount: new Decimal(3600),
+        discountAmount: new Decimal(0),
+        paidAmount: new Decimal(3600),
+        balanceAmount: new Decimal(0),
+        status: 'PAID',
+        lines: [{ classId: 'cls-12', subjectId: 'sub-che', description: '12th Standard - Batch A (Chemistry) [November 2026]', amount: new Decimal(3600) }],
+      };
+
+      // Harini: consolidated ₹3,600 invoice discounted ₹1,800 -> totalAmount=1800, discountAmount=1800, paidAmount=1800
+      const invHarini = {
+        id: 'inv-harini',
+        invoiceNumber: 'INV-2026-00145',
+        studentId: 'stu-harini',
+        classId: 'cls-12',
+        subjectId: 'sub-che',
+        billingPeriod: 'MONTHLY',
+        totalAmount: new Decimal(1800),
+        discountAmount: new Decimal(1800),
+        paidAmount: new Decimal(1800),
+        balanceAmount: new Decimal(0),
+        status: 'PAID',
+        lines: [{ classId: 'cls-12', subjectId: 'sub-che', description: '12th Standard - Batch A (Chemistry, Mathematics) [MONTHLY]', amount: new Decimal(3600) }],
+      };
+
+      const payments = [
+        {
+          id: 'pay-gousik',
+          studentId: 'stu-gousik',
+          receiptNumber: 'REC-2026-00220',
+          status: 'COMPLETED',
+          reversedAt: null,
+          amount: new Decimal(3600),
+          paymentMethod: 'UPI',
+          paidAt: new Date('2026-12-15T13:24:31Z'),
+          notes: '[Cycle: November 2026]',
+          allocations: [{ id: 'al-g', invoiceId: 'inv-gousik', allocatedAmount: new Decimal(3600), isReversed: false, invoice: invGousik }],
+        },
+        {
+          id: 'pay-harini',
+          studentId: 'stu-harini',
+          receiptNumber: 'REC-2026-00131',
+          status: 'COMPLETED',
+          reversedAt: null,
+          amount: new Decimal(1800),
+          paymentMethod: 'UPI',
+          paidAt: new Date('2026-11-28T13:24:01Z'),
+          notes: '[Discount Applied: ₹1800] [Cycle: November 2026]',
+          allocations: [{ id: 'al-h', invoiceId: 'inv-harini', allocatedAmount: new Decimal(1800), isReversed: false, invoice: invHarini }],
+        },
+      ];
+
+      const novPrisma: any = {
+        staffCourseAssignment: { findMany: jest.fn().mockResolvedValue([adbulAssign]) },
+        studentBatchEnrollment: { findMany: jest.fn().mockResolvedValue(enrollments) },
+        courseFeeConfig: { findMany: jest.fn().mockResolvedValue(feeConfigs) },
+        studentFeeSkip: { findMany: jest.fn().mockResolvedValue([]) },
+        payment: { findMany: jest.fn().mockResolvedValue(payments) },
+        feeInvoice: { findMany: jest.fn().mockResolvedValue([invGousik, invHarini]) },
+        studentAdvanceAllocation: { findMany: jest.fn().mockResolvedValue([]) },
+        staffSalaryLedger: { findMany: jest.fn().mockResolvedValue([]) },
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'staff-adbul',
+            firstName: 'Adbul',
+            lastName: '.',
+            staffAssignments: [adbulAssign],
+          }),
+        },
+        auditLog: { create: jest.fn().mockResolvedValue({ id: 'log-1' }) },
+        staffAccrualLedger: {
+          findMany: jest.fn().mockImplementation((args?: any) =>
+            Promise.resolve(
+              accrualRows
+                .filter((row) => !args?.where?.studentId || row.studentId === args.where.studentId)
+                .filter((row) => !args?.where?.staffId || row.staffId === args.where.staffId)
+                .map((row) => ({
+                  ...row,
+                  staff: adbulAssign.user,
+                  assignment: adbulAssign,
+                  student: row.studentId === 'stu-gousik' ? stuGousik : stuHarini,
+                  invoice: row.invoiceId === 'inv-gousik' ? invGousik : invHarini,
+                })),
+            ),
+          ),
+          create: jest.fn().mockImplementation((args: any) => {
+            const created = { id: `acc-nov-${accrualRows.length + 1}`, ...args.data };
+            accrualRows.push(created);
+            return Promise.resolve(created);
+          }),
+          update: jest.fn(),
+          deleteMany: jest.fn(),
+        },
+      };
+
+      const analytics = new FinanceAnalyticsService(novPrisma);
+      const history = await analytics.getStaffSettlementHistory('staff-adbul', '2026-11');
+
+      expect(history.students).toHaveLength(2);
+      const gousikRow = history.students.find((s: any) => s.studentId === 'stu-gousik');
+      const hariniRow = history.students.find((s: any) => s.studentId === 'stu-harini');
+
+      expect(gousikRow.studentFee).toBe(3600);
+      expect(gousikRow.staffRealized).toBe(1260);
+      expect(gousikRow.payments).toHaveLength(1);
+      expect(gousikRow.payments[0].amountPaid).toBe(3600);
+
+      expect(hariniRow.studentFee).toBe(1800);
+      expect(hariniRow.staffRealized).toBe(630);
+      expect(hariniRow.payments).toHaveLength(1);
+      expect(hariniRow.payments[0].amountPaid).toBe(1800);
+      expect(hariniRow.payments[0].status).toBe('PAID');
+    });
   });
 });
 

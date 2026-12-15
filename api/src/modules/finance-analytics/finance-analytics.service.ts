@@ -8,6 +8,8 @@ import {
   resolveStudentFeeForTier,
   doesStudentEnrollmentsMatchAssignment,
   doesInvoiceScopeMatchAssignment,
+  getInvoiceNetPayable,
+  resolveEffectiveInvoiceSubjectId,
   StudentTier,
 } from '../staff/staff-settlement.helper';
 
@@ -184,10 +186,7 @@ export class FinanceAnalyticsService {
 
   private resolveLedgerStudentFee(ledger: any, feeConfigs: any[]): number {
     if (ledger?.invoice && ledger.invoice.status !== 'CANCELLED') {
-      const net = Math.max(
-        0,
-        Number(ledger.invoice.totalAmount || 0) - Number(ledger.invoice.discountAmount || 0),
-      );
+      const net = getInvoiceNetPayable(ledger.invoice);
       if (net > 0) return net;
     }
     return this.resolveStudentFeeForTier(
@@ -212,7 +211,7 @@ export class FinanceAnalyticsService {
     return ym === targetMonth;
   }
 
-  private getInvoiceExplicitSubjectId(invoice: any): string | null {
+  private getRawInvoiceExplicitSubjectId(invoice: any): string | null {
     if (!invoice) return null;
     if (invoice.subjectId) return invoice.subjectId;
     const lineSubjects = Array.from(
@@ -223,6 +222,40 @@ export class FinanceAnalyticsService {
       ),
     );
     return lineSubjects.length === 1 ? lineSubjects[0] : null;
+  }
+
+  private collectDistinctSubjectInvoiceClasses(
+    invoices: any[],
+    targetMonth?: string,
+  ): Set<string> {
+    const subjectsByStudentClass = new Map<string, Set<string>>();
+    for (const inv of invoices) {
+      if (!inv || inv.status === 'CANCELLED' || !inv.studentId || !inv.classId) continue;
+      if (targetMonth) {
+        const invMonth = this.getInvoiceExplicitCycleMonth(inv);
+        if (invMonth && invMonth !== targetMonth) continue;
+      }
+      const rawSub = this.getRawInvoiceExplicitSubjectId(inv);
+      if (!rawSub) continue;
+      const key = `${inv.studentId}::${inv.classId}`;
+      const set = subjectsByStudentClass.get(key) || new Set<string>();
+      set.add(rawSub);
+      subjectsByStudentClass.set(key, set);
+    }
+
+    const result = new Set<string>();
+    for (const [key, set] of subjectsByStudentClass.entries()) {
+      if (set.size >= 2) {
+        result.add(key);
+      }
+    }
+    return result;
+  }
+
+  private resolveStudentTierFromCount(subjectCount: number): StudentTier {
+    if (subjectCount === 1) return 'SINGLE';
+    if (subjectCount === 2) return 'TWO_SUBJECTS';
+    return 'ALL';
   }
 
   private isAssignmentActiveForMonth(assign: any, targetMonth: string): boolean {
@@ -458,6 +491,19 @@ export class FinanceAnalyticsService {
             })
           : [];
 
+      const distinctSubjectClasses = this.collectDistinctSubjectInvoiceClasses(invoices, targetMonth);
+      const getScopeOptions = (studentId: string, classId: string) => {
+        const key = `${studentId}::${classId}`;
+        const grp = studentClassGroups.get(key);
+        return {
+          enrolledSubjectCount: grp ? grp.subjectIds.size : 0,
+          classId,
+          studentTier: grp?.studentTier || null,
+          feeConfigs,
+          hasDistinctSubjectInvoicesInClass: distinctSubjectClasses.has(key),
+        };
+      };
+
       const cycleLabelLower = this.formatCycleLabel(targetMonth).toLowerCase();
       // Key: studentId::classId::(subjectId | 'CLASS_WIDE')
       const invoiceByStudentScope = new Map<
@@ -466,7 +512,10 @@ export class FinanceAnalyticsService {
       >();
       for (const inv of invoices) {
         if (!inv.classId) continue;
-        const explicitSub = this.getInvoiceExplicitSubjectId(inv);
+        const explicitSub = resolveEffectiveInvoiceSubjectId(
+          inv,
+          getScopeOptions(inv.studentId, inv.classId),
+        );
         const scopeKey = `${inv.studentId}::${inv.classId}::${explicitSub || 'CLASS_WIDE'}`;
         const bp = String(inv.billingPeriod || '').toLowerCase();
         const invCycleMonth = this.getInvoiceExplicitCycleMonth(inv);
@@ -474,7 +523,7 @@ export class FinanceAnalyticsService {
           invCycleMonth === targetMonth ||
           bp.includes(cycleLabelLower) ||
           bp.includes(targetMonth.toLowerCase());
-        const netAmount = Math.max(0, Number(inv.totalAmount || 0) - Number(inv.discountAmount || 0));
+        const netAmount = getInvoiceNetPayable(inv);
         const existing = invoiceByStudentScope.get(scopeKey);
         if (!existing || (!existing.isCycleMatch && isCycleMatch)) {
           invoiceByStudentScope.set(scopeKey, { id: inv.id, netAmount, isCycleMatch });
@@ -527,7 +576,10 @@ export class FinanceAnalyticsService {
             }
             const allocClassId = alloc.invoice?.classId;
             if (!allocClassId) continue;
-            const explicitSub = this.getInvoiceExplicitSubjectId(alloc.invoice);
+            const explicitSub = resolveEffectiveInvoiceSubjectId(
+              alloc.invoice,
+              getScopeOptions(p.studentId, allocClassId),
+            );
             const scopeKey = `${p.studentId}::${allocClassId}::${explicitSub || 'CLASS_WIDE'}`;
             addScopedPayment(
               scopeKey,
@@ -568,7 +620,10 @@ export class FinanceAnalyticsService {
         const matchesCycle = invMonth ? invMonth === targetMonth : allocMonth === targetMonth;
         if (!matchesCycle) continue;
 
-        const explicitSub = this.getInvoiceExplicitSubjectId(inv);
+        const explicitSub = resolveEffectiveInvoiceSubjectId(
+          inv,
+          getScopeOptions(advStudentId, inv.classId),
+        );
         const scopeKey = `${advStudentId}::${inv.classId}::${explicitSub || 'CLASS_WIDE'}`;
         addScopedPayment(
           scopeKey,
@@ -1343,12 +1398,54 @@ export class FinanceAnalyticsService {
         : [];
 
     const enrollmentsByStudent = new Map<string, any[]>();
+    const subjectIdsByStudentClass = new Map<string, Set<string>>();
     for (const en of studentEnrollments) {
       const list = enrollmentsByStudent.get(en.studentId) || [];
       list.push(en);
       enrollmentsByStudent.set(en.studentId, list);
+
+      const enClassId = en.batch?.classId;
+      if (enClassId && en.subjectId) {
+        const scKey = `${en.studentId}::${enClassId}`;
+        const set = subjectIdsByStudentClass.get(scKey) || new Set<string>();
+        set.add(en.subjectId);
+        subjectIdsByStudentClass.set(scKey, set);
+      }
     }
     const enforceEnrollmentSubjectCheck = studentEnrollments.length > 0;
+
+    const observedInvoicesForScope: any[] = [];
+    for (const l of ledgers) {
+      if ((l as any).invoice) observedInvoicesForScope.push((l as any).invoice);
+    }
+    for (const p of rawPayments) {
+      for (const a of p.allocations || []) {
+        if (!a.isReversed && a.invoice) observedInvoicesForScope.push(a.invoice);
+      }
+    }
+    for (const a of rawAdvanceAllocs) {
+      if (a.invoice) observedInvoicesForScope.push(a.invoice);
+    }
+    const distinctSubjectClassesDetail = this.collectDistinctSubjectInvoiceClasses(
+      observedInvoicesForScope,
+      targetMonth,
+    );
+    const getDetailScopeOptions = (studentId: string, invClassId?: string | null, ledgerTier?: any) => {
+      if (!invClassId) return undefined;
+      const scKey = `${studentId}::${invClassId}`;
+      const subCount = subjectIdsByStudentClass.get(scKey)?.size || 0;
+      const tier: StudentTier =
+        ledgerTier === 'TWO_SUBJECTS' || ledgerTier === 'SINGLE' || ledgerTier === 'ALL'
+          ? ledgerTier
+          : this.resolveStudentTierFromCount(subCount);
+      return {
+        enrolledSubjectCount: subCount,
+        classId: invClassId,
+        studentTier: tier,
+        feeConfigs,
+        hasDistinctSubjectInvoicesInClass: distinctSubjectClassesDetail.has(scKey),
+      };
+    };
 
     // 3. Student breakdown
     const studentsMap = new Map<string, any>();
@@ -1431,7 +1528,15 @@ export class FinanceAnalyticsService {
             const matchingAllocs = allocs.filter((a: any) => {
               if (a.isReversed) return false;
               if (classId && a.invoice?.classId !== classId) return false;
-              if (!doesInvoiceScopeMatchAssignment(a.invoice, assignSubjectId)) return false;
+              if (
+                !doesInvoiceScopeMatchAssignment(
+                  a.invoice,
+                  assignSubjectId,
+                  getDetailScopeOptions(studentId, a.invoice?.classId || classId, l.tier),
+                )
+              ) {
+                return false;
+              }
               if (!hasExplicitNoteCycle) {
                 const invMonth = this.getInvoiceExplicitCycleMonth(a.invoice);
                 if (invMonth && invMonth !== targetMonth) return false;
@@ -1486,7 +1591,15 @@ export class FinanceAnalyticsService {
           if (advStudentId !== studentId) continue;
           const inv = advAlloc.invoice;
           if (!inv || (classId && inv.classId !== classId)) continue;
-          if (!doesInvoiceScopeMatchAssignment(inv, assignSubjectId)) continue;
+          if (
+            !doesInvoiceScopeMatchAssignment(
+              inv,
+              assignSubjectId,
+              getDetailScopeOptions(studentId, inv.classId || classId, l.tier),
+            )
+          ) {
+            continue;
+          }
 
           const invMonth = this.getInvoiceExplicitCycleMonth(inv);
           const allocAt = advAlloc.allocatedAt ? new Date(advAlloc.allocatedAt) : null;
