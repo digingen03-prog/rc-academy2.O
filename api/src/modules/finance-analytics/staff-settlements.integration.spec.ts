@@ -919,6 +919,142 @@ describe('Staff Settlements Integration Suite (I1 - I4)', () => {
       expect(hariniRow.payments[0].amountPaid).toBe(1800);
       expect(hariniRow.payments[0].status).toBe('PAID');
     });
+
+    it('I9: includes November settlements for pay rules configured in December when faculty effective/joining date was on or before November', async () => {
+      const accrualRows: any[] = [];
+      const createdAtDec = new Date('2026-12-16T13:26:07.779Z');
+      const khadharUser = {
+        id: 'staff-khadhar',
+        firstName: 'Khadhar',
+        lastName: '.',
+        compensationModel: 'REVENUE_SHARING',
+        compensationEffectiveDate: new Date('2026-11-30T00:00:00Z'),
+        dateOfJoining: new Date('2026-11-30T00:00:00Z'),
+        createdAt: new Date('2026-11-30T14:16:52Z'),
+      };
+
+      const assign11Che = {
+        id: 'assign-khadhar-11che',
+        userId: 'staff-khadhar',
+        classId: 'cls-11',
+        subjectId: 'sub-11che',
+        batchId: 'b-11-2526',
+        isActive: true,
+        effectiveFrom: createdAtDec,
+        createdAt: createdAtDec,
+        effectiveTo: null,
+        staffSharePercentage: 70,
+        compensationRule: {
+          mode: 'STUDENT_TIER_BASED',
+          config: {
+            allSubjects: { type: 'PERCENTAGE', value: 23.25 },
+            twoSubjects: { type: 'PERCENTAGE', value: 35 },
+            singleSubject: { type: 'PERCENTAGE', value: 70 },
+            percentageBasis: 'PAID_AMOUNT',
+          },
+        },
+        user: khadharUser,
+        class: { id: 'cls-11', name: '11th Standard' },
+        subject: { id: 'sub-11che', name: 'Chemistry' },
+      };
+
+      // Explicit future assignment (intentionally scheduled for Jan 2027) must remain excluded from 2026-11
+      const assignFuture = {
+        ...assign11Che,
+        id: 'assign-future',
+        classId: 'cls-10',
+        effectiveFrom: new Date('2027-01-01T00:00:00Z'),
+        createdAt: createdAtDec,
+        class: { id: 'cls-10', name: '10th Standard' },
+      };
+
+      const stu = { id: 'stu-prasanth', firstName: 'Prasanth', lastName: '-', status: 'ACTIVE', studentCode: 'STU-P1' };
+      const enrollments = [
+        {
+          studentId: 'stu-prasanth',
+          isActive: true,
+          batchId: 'b-11-2526',
+          subjectId: 'sub-11che',
+          student: stu,
+          batch: { id: 'b-11-2526', classId: 'cls-11', class: { id: 'cls-11', name: '11th Standard' } },
+          subject: { id: 'sub-11che', name: 'Chemistry' },
+        },
+      ];
+      const inv = {
+        id: 'inv-11-1',
+        invoiceNumber: 'INV-11-1',
+        studentId: 'stu-prasanth',
+        classId: 'cls-11',
+        subjectId: 'sub-11che',
+        billingPeriod: 'November 2026',
+        totalAmount: new Decimal(1500),
+        discountAmount: new Decimal(0),
+        paidAmount: new Decimal(1500),
+        balanceAmount: new Decimal(0),
+        status: 'PAID',
+        lines: [{ classId: 'cls-11', subjectId: 'sub-11che', amount: new Decimal(1500) }],
+      };
+      const payments = [
+        {
+          id: 'pay-11-1',
+          studentId: 'stu-prasanth',
+          receiptNumber: 'REC-11-1',
+          status: 'COMPLETED',
+          reversedAt: null,
+          amount: new Decimal(1500),
+          paymentMethod: 'UPI',
+          paidAt: new Date('2026-11-28T10:00:00Z'),
+          notes: '[Cycle: November 2026]',
+          allocations: [{ id: 'al-11-1', invoiceId: 'inv-11-1', allocatedAmount: new Decimal(1500), isReversed: false, invoice: inv }],
+        },
+      ];
+
+      const mockDb: any = {
+        staffCourseAssignment: { findMany: jest.fn().mockResolvedValue([assign11Che, assignFuture]) },
+        studentBatchEnrollment: { findMany: jest.fn().mockResolvedValue(enrollments) },
+        courseFeeConfig: { findMany: jest.fn().mockResolvedValue([]) },
+        studentFeeSkip: { findMany: jest.fn().mockResolvedValue([]) },
+        payment: { findMany: jest.fn().mockResolvedValue(payments) },
+        feeInvoice: { findMany: jest.fn().mockResolvedValue([inv]) },
+        studentAdvanceAllocation: { findMany: jest.fn().mockResolvedValue([]) },
+        staffSalaryLedger: { findMany: jest.fn().mockResolvedValue([]) },
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            ...khadharUser,
+            staffAssignments: [assign11Che],
+          }),
+        },
+        auditLog: { create: jest.fn().mockResolvedValue({ id: 'log-1' }) },
+        staffAccrualLedger: {
+          findMany: jest.fn().mockImplementation(() =>
+            Promise.resolve(
+              accrualRows.map((row) => ({
+                ...row,
+                staff: khadharUser,
+                assignment: assign11Che,
+                student: stu,
+                invoice: inv,
+              })),
+            ),
+          ),
+          create: jest.fn().mockImplementation((args: any) => {
+            const created = { id: `acc-k-${accrualRows.length + 1}`, ...args.data };
+            accrualRows.push(created);
+            return Promise.resolve(created);
+          }),
+          update: jest.fn(),
+          deleteMany: jest.fn(),
+        },
+      };
+
+      const analytics = new FinanceAnalyticsService(mockDb);
+      const history = await analytics.getStaffSettlementHistory('staff-khadhar', '2026-11');
+
+      expect(history.students).toHaveLength(1);
+      expect(history.students[0].courseName).toBe('11th Standard');
+      expect(history.students[0].matchedSubjectName).toBe('Chemistry');
+      expect(history.students[0].staffRealized).toBe(1050); // 70% of ₹1,500
+    });
   });
 });
 

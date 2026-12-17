@@ -608,8 +608,16 @@ export class StaffService {
                 role: assign.role || dto.role || 'INSTRUCTOR',
                 staffSharePercentage: sharePercent,
                 compensationRule: compRule,
-                startDate: assign.startDate ? new Date(assign.startDate) : (dto.dateOfJoining ? new Date(dto.dateOfJoining) : new Date()),
-                effectiveFrom: assign.startDate ? new Date(assign.startDate) : (dto.dateOfJoining ? new Date(dto.dateOfJoining) : new Date()),
+                startDate: assign.startDate
+                  ? new Date(assign.startDate)
+                  : dto.dateOfJoining
+                    ? new Date(dto.dateOfJoining)
+                    : updatedUser.compensationEffectiveDate || updatedUser.dateOfJoining || updatedUser.createdAt || new Date(),
+                effectiveFrom: assign.startDate
+                  ? new Date(assign.startDate)
+                  : dto.dateOfJoining
+                    ? new Date(dto.dateOfJoining)
+                    : updatedUser.compensationEffectiveDate || updatedUser.dateOfJoining || updatedUser.createdAt || new Date(),
                 isActive: assign.isActive !== undefined ? assign.isActive : true,
               },
             });
@@ -721,6 +729,9 @@ export class StaffService {
           });
           createdAssignments.push(updated);
         } else {
+          const fallbackEffectiveDate =
+            staff.compensationEffectiveDate || staff.dateOfJoining || staff.createdAt || new Date();
+          const resolvedStartDate = assign.startDate ? new Date(assign.startDate) : fallbackEffectiveDate;
           const newAssign = await tx.staffCourseAssignment.create({
             data: {
               userId: staffId,
@@ -730,7 +741,8 @@ export class StaffService {
               role: assign.role || 'INSTRUCTOR',
               staffSharePercentage: sharePercent || new Decimal(70.0),
               compensationRule: compRule || 'REVENUE_SHARE_70_30',
-              startDate: assign.startDate ? new Date(assign.startDate) : new Date(),
+              startDate: resolvedStartDate,
+              effectiveFrom: resolvedStartDate,
               endDate: assign.endDate ? new Date(assign.endDate) : null,
               isActive: true,
             },
@@ -831,7 +843,10 @@ export class StaffService {
         }),
         ...(compRule && { compensationRule: compRule }),
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),
-        ...(dto.startDate && { startDate: new Date(dto.startDate) }),
+        ...(dto.startDate && {
+          startDate: new Date(dto.startDate),
+          effectiveFrom: new Date(dto.startDate),
+        }),
         ...(dto.endDate !== undefined && {
           endDate: dto.endDate ? new Date(dto.endDate) : null,
         }),

@@ -12,6 +12,7 @@ import {
   LuTrendingUp,
   LuReceipt,
   LuPieChart,
+  LuMessageSquare,
 } from '@/components/icons';
 import { UserRole } from '@/lib/auth/use-role';
 
@@ -102,6 +103,14 @@ export const ALL_NAV_ITEMS: NavItem[] = [
     href: '/reports',
     icon: LuPieChart,
     roles: ['SUPER_ADMIN', 'ACADEMY_ADMIN', 'ACCOUNTANT'],
+  },
+  {
+    id: 'message-config',
+    name: 'Message Configuration',
+    shortName: 'Messages',
+    href: '/message-configuration',
+    icon: LuMessageSquare,
+    roles: ['SUPER_ADMIN'],
   },
   {
     id: 'examinations',

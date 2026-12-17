@@ -42,6 +42,7 @@ import {
   TrendingUp as LuTrendingUp,
   PieChart as LuPieChart,
   Receipt as LuReceipt,
+  MessageSquare as LuMessageSquare,
 } from 'lucide-react';
 
 export {
@@ -88,4 +89,5 @@ export {
   LuTrendingUp,
   LuPieChart,
   LuReceipt,
+  LuMessageSquare,
 };

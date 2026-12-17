@@ -13,7 +13,7 @@ export function DesktopSidebar() {
   const authorizedItems = ALL_NAV_ITEMS.filter((item) => {
     if (!role) return false;
     if (!item.roles) return true;
-    if (role === 'SUPER_ADMIN' || role === 'ACADEMY_ADMIN') return true;
+    if (role === 'SUPER_ADMIN') return true;
     return item.roles.includes(role);
   });
 

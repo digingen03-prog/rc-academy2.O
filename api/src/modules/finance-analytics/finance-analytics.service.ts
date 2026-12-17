@@ -12,6 +12,14 @@ import {
   resolveEffectiveInvoiceSubjectId,
   StudentTier,
 } from '../staff/staff-settlement.helper';
+import {
+  ClassDetailedEntry,
+  ClassRevenueRow,
+  MultiClassCombinedSummary,
+  compareClassesNaturally,
+  computeCollectionRatePct,
+  roundMoney,
+} from './class-collections-report.helper';
 
 @Injectable()
 export class FinanceAnalyticsService {
@@ -268,7 +276,24 @@ export class FinanceAnalyticsService {
     const startOfMonth = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0, 0));
     const endOfMonth = new Date(Date.UTC(y, m, 0, 23, 59, 59, 999));
 
-    if (assign.effectiveFrom && new Date(assign.effectiveFrom) > endOfMonth) {
+    let effectiveStart: Date | null = assign.effectiveFrom ? new Date(assign.effectiveFrom) : null;
+    if (effectiveStart && assign.createdAt && assign.user) {
+      const createdAtMs = new Date(assign.createdAt).getTime();
+      const wasAutoDefaultedToCreateTime =
+        !Number.isNaN(createdAtMs) && Math.abs(effectiveStart.getTime() - createdAtMs) < 5 * 60 * 1000;
+      if (wasAutoDefaultedToCreateTime) {
+        const userAnchorRaw =
+          assign.user.compensationEffectiveDate || assign.user.dateOfJoining || assign.user.createdAt;
+        if (userAnchorRaw) {
+          const userAnchor = new Date(userAnchorRaw);
+          if (!Number.isNaN(userAnchor.getTime()) && userAnchor < effectiveStart) {
+            effectiveStart = userAnchor;
+          }
+        }
+      }
+    }
+
+    if (effectiveStart && effectiveStart > endOfMonth) {
       return false;
     }
     if (assign.effectiveTo && new Date(assign.effectiveTo) < startOfMonth) {
@@ -931,21 +956,9 @@ export class FinanceAnalyticsService {
     }
 
     // Also include any staff with active teaching assignments for this month even if no accruals yet
-    const startOfMonth = new Date(`${targetMonth}-01T00:00:00Z`);
-    const endOfMonth = new Date(
-      startOfMonth.getFullYear(),
-      startOfMonth.getMonth() + 1,
-      0,
-      23,
-      59,
-      59,
-    );
-
-    const activeAssignments = await this.prisma.staffCourseAssignment.findMany({
+    const allActiveAssignments = await this.prisma.staffCourseAssignment.findMany({
       where: {
         isActive: true,
-        effectiveFrom: { lte: endOfMonth },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: startOfMonth } }],
       },
       include: {
         user: true,
@@ -953,6 +966,9 @@ export class FinanceAnalyticsService {
         subject: true,
       },
     });
+    const activeAssignments = allActiveAssignments.filter((a: any) =>
+      this.isAssignmentActiveForMonth(a, targetMonth),
+    );
 
     for (const assign of activeAssignments) {
       if (!staffMap.has(assign.userId)) {
@@ -2096,6 +2112,824 @@ export class FinanceAnalyticsService {
         total: filtered.length,
         totalPages: Math.ceil(filtered.length / limit) || 1,
       },
+    };
+  }
+
+  /**
+   * Generates a Class-Wise & Multi-Class Revenue Report:
+   * - Supports selecting multiple classes (e.g. 1st to 8th Standard) or all classes
+   * - Returns individual revenue/collection metrics per selected class AND combined multi-class totals
+   * - Includes per-subject breakdown inside each class and detailed student/receipt lines
+   */
+  async getClassCollectionsReport(query: {
+    classIds?: string;
+    month?: string;
+    startDate?: string;
+    endDate?: string;
+    paymentMethod?: string;
+    search?: string;
+  }) {
+    const requestedMonth = (query.month || '').trim();
+    const isMonthlyMode = /^\d{4}-\d{2}$/.test(requestedMonth);
+
+    let startDate: Date | undefined;
+    let endDate: Date | undefined;
+    if (isMonthlyMode) {
+      const [yStr, mStr] = requestedMonth.split('-');
+      const y = parseInt(yStr, 10);
+      const m = parseInt(mStr, 10) - 1;
+      startDate = new Date(y, m, 1, 0, 0, 0, 0);
+      endDate = new Date(y, m + 1, 0, 23, 59, 59, 999);
+      await this.syncMonthlyAccruals(requestedMonth);
+    } else if (requestedMonth !== 'ALL') {
+      if (query.startDate) {
+        const sd = new Date(query.startDate);
+        if (!Number.isNaN(sd.getTime())) startDate = sd;
+      }
+      if (query.endDate) {
+        const ed = new Date(query.endDate);
+        if (!Number.isNaN(ed.getTime())) {
+          ed.setHours(23, 59, 59, 999);
+          endDate = ed;
+        }
+      }
+    }
+
+    const isInDateWindow = (d?: Date | string | null): boolean => {
+      if (!startDate && !endDate) return true;
+      if (!d) return false;
+      const dt = new Date(d);
+      if (Number.isNaN(dt.getTime())) return false;
+      if (startDate && dt < startDate) return false;
+      if (endDate && dt > endDate) return false;
+      return true;
+    };
+
+    const rawClasses: any[] = (this.prisma as any).class?.findMany
+      ? await (this.prisma as any).class.findMany({
+          where: { isActive: true },
+          include: { subjects: true },
+        })
+      : [];
+    const sortedClasses = [...rawClasses].sort(compareClassesNaturally);
+
+    const requestedClassIds = query.classIds
+      ? Array.from(
+          new Set(
+            query.classIds
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ),
+        )
+      : [];
+    const availableClassIdSet = new Set(sortedClasses.map((c) => c.id));
+    const selectedClassIds =
+      requestedClassIds.length > 0
+        ? sortedClasses.filter((c) => requestedClassIds.includes(c.id)).map((c) => c.id)
+        : sortedClasses.map((c) => c.id);
+    const selectedClassSet = new Set(selectedClassIds);
+
+    const methodFilter =
+      query.paymentMethod && query.paymentMethod !== 'ALL' ? query.paymentMethod : null;
+
+    const [enrollments, invoices, payments, advanceAllocations, accruals] = await Promise.all([
+      (this.prisma as any).studentBatchEnrollment?.findMany
+        ? (this.prisma as any).studentBatchEnrollment.findMany({
+            where: { isActive: true },
+            include: {
+              student: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  studentCode: true,
+                  status: true,
+                },
+              },
+              batch: { select: { id: true, name: true, classId: true } },
+              subject: { select: { id: true, name: true } },
+            },
+          })
+        : Promise.resolve([]),
+      (this.prisma as any).feeInvoice?.findMany
+        ? (this.prisma as any).feeInvoice.findMany({
+            where: { status: { not: 'CANCELLED' } },
+            include: {
+              student: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  studentCode: true,
+                },
+              },
+              batch: { select: { id: true, name: true } },
+              subject: { select: { id: true, name: true } },
+              lines: true,
+              allocations: {
+                where: { isReversed: false },
+                include: { payment: true },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      (this.prisma as any).payment?.findMany
+        ? (this.prisma as any).payment.findMany({
+            include: {
+              student: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  studentCode: true,
+                },
+              },
+              allocations: {
+                where: { isReversed: false },
+                include: {
+                  invoice: {
+                    include: { lines: true },
+                  },
+                },
+              },
+            },
+            orderBy: { paidAt: 'desc' },
+          })
+        : Promise.resolve([]),
+      (this.prisma as any).studentAdvanceAllocation?.findMany
+        ? (this.prisma as any).studentAdvanceAllocation.findMany({
+            include: {
+              advance: {
+                select: {
+                  studentId: true,
+                  receiptNumber: true,
+                  paymentMethod: true,
+                  student: {
+                    select: {
+                      id: true,
+                      firstName: true,
+                      lastName: true,
+                      studentCode: true,
+                    },
+                  },
+                },
+              },
+              invoice: { include: { lines: true } },
+            },
+          })
+        : Promise.resolve([]),
+      (this.prisma as any).staffAccrualLedger?.findMany
+        ? (this.prisma as any).staffAccrualLedger.findMany({
+            where: {
+              type: 'ACCRUAL',
+              ...(isMonthlyMode ? { payPeriod: requestedMonth } : {}),
+            },
+            include: {
+              assignment: true,
+              invoice: { include: { lines: true } },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    // Active enrollment maps per class & per (studentId::classId)
+    const activeStudentsByClass = new Map<string, Set<string>>();
+    const enrolledSubjectsByStudentClass = new Map<string, Set<string>>();
+    const enrolledSubjectNamesByStudentClass = new Map<string, Set<string>>();
+    const batchNameByStudentClass = new Map<string, string>();
+    const studentInfoById = new Map<string, { name: string; code: string }>();
+
+    for (const en of enrollments as any[]) {
+      const classId = en.batch?.classId;
+      if (!classId || !availableClassIdSet.has(classId)) continue;
+      if (en.student && ['WITHDRAWN', 'INACTIVE', 'DROPPED'].includes(en.student.status)) {
+        continue;
+      }
+
+      if (en.student) {
+        studentInfoById.set(en.studentId, {
+          name: `${en.student.firstName || ''} ${en.student.lastName || ''}`.trim() || 'Student',
+          code: en.student.studentCode || '',
+        });
+      }
+
+      const clsSet = activeStudentsByClass.get(classId) || new Set<string>();
+      clsSet.add(en.studentId);
+      activeStudentsByClass.set(classId, clsSet);
+
+      const scKey = `${en.studentId}::${classId}`;
+      if (en.batch?.name && !batchNameByStudentClass.has(scKey)) {
+        batchNameByStudentClass.set(scKey, en.batch.name);
+      }
+      if (en.subjectId) {
+        const subSet = enrolledSubjectsByStudentClass.get(scKey) || new Set<string>();
+        subSet.add(en.subjectId);
+        enrolledSubjectsByStudentClass.set(scKey, subSet);
+      }
+      if (en.subject?.name) {
+        const subNameSet = enrolledSubjectNamesByStudentClass.get(scKey) || new Set<string>();
+        subNameSet.add(en.subject.name);
+        enrolledSubjectNamesByStudentClass.set(scKey, subNameSet);
+      }
+    }
+
+    const doesInvoiceMatchPeriod = (inv: any): boolean => {
+      if (isMonthlyMode) {
+        const invMonth = this.getInvoiceExplicitCycleMonth(inv);
+        if (invMonth === requestedMonth) return true;
+        if (Array.isArray(inv.allocations) && inv.allocations.length > 0) {
+          return inv.allocations.some(
+            (a: any) => !a.isReversed && a.payment && this.doesPaymentMatchMonthlyCycle(a.payment, requestedMonth),
+          );
+        }
+        return false;
+      }
+      return isInDateWindow(inv.createdAt);
+    };
+
+    const doesPaymentMatchPeriod = (p: any): boolean => {
+      if (isMonthlyMode) {
+        return this.doesPaymentMatchMonthlyCycle(p, requestedMonth);
+      }
+      return isInDateWindow(p.paidAt);
+    };
+
+    // Accumulators per classId
+    interface ClassAcc {
+      billed: number;
+      discounts: number;
+      outstanding: number;
+      cashCollected: number;
+      advanceCollected: number;
+      reversals: number;
+      receiptIds: Set<string>;
+      paidStudentIds: Set<string>;
+      paymentMethods: Record<string, number>;
+      staffEntitlement: number;
+      staffRealized: number;
+      subjects: Map<
+        string,
+        {
+          subjectId: string | null;
+          subjectName: string;
+          enrolledStudents: Set<string>;
+          billed: number;
+          collected: number;
+          outstanding: number;
+        }
+      >;
+    }
+
+    const classAccMap = new Map<string, ClassAcc>();
+    for (const c of sortedClasses) {
+      const subMap = new Map<string, any>();
+      for (const s of c.subjects || []) {
+        subMap.set(s.id, {
+          subjectId: s.id,
+          subjectName: s.name,
+          enrolledStudents: new Set<string>(),
+          billed: 0,
+          collected: 0,
+          outstanding: 0,
+        });
+      }
+      classAccMap.set(c.id, {
+        billed: 0,
+        discounts: 0,
+        outstanding: 0,
+        cashCollected: 0,
+        advanceCollected: 0,
+        reversals: 0,
+        receiptIds: new Set<string>(),
+        paidStudentIds: new Set<string>(),
+        paymentMethods: {},
+        staffEntitlement: 0,
+        staffRealized: 0,
+        subjects: subMap,
+      });
+    }
+
+    for (const [scKey, subSet] of enrolledSubjectsByStudentClass.entries()) {
+      const [studentId, classId] = scKey.split('::');
+      const acc = classAccMap.get(classId);
+      if (!acc) continue;
+      for (const subId of subSet) {
+        const subRow = acc.subjects.get(subId);
+        if (subRow) subRow.enrolledStudents.add(studentId);
+      }
+    }
+
+    // Student-level detailed entries accumulator keyed by `${studentId}::${classId}`
+    const studentDetailMap = new Map<
+      string,
+      {
+        studentId: string;
+        studentName: string;
+        studentCode: string;
+        classId: string;
+        className: string;
+        classCode: string;
+        batchName: string;
+        invoiceNumbers: Set<string>;
+        receiptNumbers: Set<string>;
+        paymentMethods: Set<string>;
+        latestPaidAt: Date | null;
+        billedAmount: number;
+        discountAmount: number;
+        paidAmount: number;
+        balanceAmount: number;
+      }
+    >();
+
+    const classById = new Map(sortedClasses.map((c) => [c.id, c]));
+
+    const ensureStudentDetail = (studentId: string, classId: string, stuObj?: any) => {
+      const key = `${studentId}::${classId}`;
+      let entry = studentDetailMap.get(key);
+      if (!entry) {
+        const cls = classById.get(classId);
+        const info = studentInfoById.get(studentId);
+        const name =
+          info?.name ||
+          (stuObj ? `${stuObj.firstName || ''} ${stuObj.lastName || ''}`.trim() : '') ||
+          'Student';
+        const code = info?.code || stuObj?.studentCode || '';
+        entry = {
+          studentId,
+          studentName: name,
+          studentCode: code,
+          classId,
+          className: cls?.name || 'Course',
+          classCode: cls?.code || '',
+          batchName: batchNameByStudentClass.get(key) || '',
+          invoiceNumbers: new Set<string>(),
+          receiptNumbers: new Set<string>(),
+          paymentMethods: new Set<string>(),
+          latestPaidAt: null,
+          billedAmount: 0,
+          discountAmount: 0,
+          paidAmount: 0,
+          balanceAmount: 0,
+        };
+        studentDetailMap.set(key, entry);
+      }
+      return entry;
+    };
+
+    const distributeToSubjects = (
+      classId: string,
+      studentId: string,
+      invoice: any,
+      delta: { billed?: number; collected?: number; outstanding?: number },
+    ) => {
+      const acc = classAccMap.get(classId);
+      if (!acc) return;
+      const scKey = `${studentId}::${classId}`;
+      const enrolledSubs = Array.from(enrolledSubjectsByStudentClass.get(scKey) || []);
+      const effectiveSub = invoice
+        ? resolveEffectiveInvoiceSubjectId(invoice, {
+            enrolledSubjectCount: enrolledSubs.length,
+            classId,
+          })
+        : null;
+
+      let targetSubIds: string[] = [];
+      if (effectiveSub && acc.subjects.has(effectiveSub)) {
+        targetSubIds = [effectiveSub];
+      } else {
+        targetSubIds = enrolledSubs.filter((sid) => acc.subjects.has(sid));
+      }
+
+      if (targetSubIds.length === 0) {
+        const genKey = '__GENERAL__';
+        if (!acc.subjects.has(genKey)) {
+          acc.subjects.set(genKey, {
+            subjectId: null,
+            subjectName: 'Standard General',
+            enrolledStudents: new Set<string>(),
+            billed: 0,
+            collected: 0,
+            outstanding: 0,
+          });
+        }
+        const gen = acc.subjects.get(genKey)!;
+        gen.billed += delta.billed || 0;
+        gen.collected += delta.collected || 0;
+        gen.outstanding += delta.outstanding || 0;
+        return;
+      }
+
+      const divisor = targetSubIds.length;
+      for (const sid of targetSubIds) {
+        const sRow = acc.subjects.get(sid)!;
+        sRow.billed += (delta.billed || 0) / divisor;
+        sRow.collected += (delta.collected || 0) / divisor;
+        sRow.outstanding += (delta.outstanding || 0) / divisor;
+      }
+    };
+
+    // 1. Aggregate Invoices matching period
+    const matchedInvoices = (invoices as any[]).filter(
+      (inv) => inv.classId && classAccMap.has(inv.classId) && doesInvoiceMatchPeriod(inv),
+    );
+    for (const inv of matchedInvoices) {
+      const acc = classAccMap.get(inv.classId)!;
+      const netBilled = getInvoiceNetPayable(inv);
+      const disc = Math.max(0, Number(inv.discountAmount || 0));
+      const bal = Math.max(0, Number(inv.balanceAmount || 0));
+
+      acc.billed += netBilled;
+      acc.discounts += disc;
+      acc.outstanding += bal;
+
+      const det = ensureStudentDetail(inv.studentId, inv.classId, inv.student);
+      if (inv.invoiceNumber) det.invoiceNumbers.add(inv.invoiceNumber);
+      if (!det.batchName && inv.batch?.name) det.batchName = inv.batch.name;
+      det.billedAmount += netBilled;
+      det.discountAmount += disc;
+      det.balanceAmount += bal;
+
+      distributeToSubjects(inv.classId, inv.studentId, inv, {
+        billed: netBilled,
+        outstanding: bal,
+      });
+    }
+
+    // 2. Aggregate Payments (completed & reversed) matching period
+    for (const p of payments as any[]) {
+      if (methodFilter && p.paymentMethod !== methodFilter) continue;
+
+      if (p.status === 'REVERSED' || p.reversedAt) {
+        const revMatches = isMonthlyMode
+          ? this.doesPaymentMatchMonthlyCycle({ ...p, status: 'COMPLETED', reversedAt: null }, requestedMonth) ||
+            isInDateWindow(p.reversedAt || p.paidAt)
+          : isInDateWindow(p.reversedAt || p.paidAt);
+        if (!revMatches) continue;
+
+        const allocs = Array.isArray(p.allocations) ? p.allocations : [];
+        if (allocs.length > 0) {
+          for (const a of allocs) {
+            const cid = a.invoice?.classId;
+            if (cid && classAccMap.has(cid)) {
+              classAccMap.get(cid)!.reversals += Number(a.allocatedAmount || 0);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (p.status !== 'COMPLETED' || !doesPaymentMatchPeriod(p)) continue;
+
+      const paidAt = p.paidAt ? new Date(p.paidAt) : null;
+      const method = p.paymentMethod || 'CASH';
+      const allocs = Array.isArray(p.allocations) ? p.allocations.filter((a: any) => !a.isReversed) : [];
+
+      if (allocs.length > 0) {
+        const hasExplicitNoteCycle =
+          typeof p.notes === 'string' && /\[Cycle:\s*[^\]]+\]/i.test(p.notes);
+        for (const alloc of allocs) {
+          if (isMonthlyMode && !hasExplicitNoteCycle) {
+            const allocInvMonth = this.getInvoiceExplicitCycleMonth(alloc.invoice);
+            if (allocInvMonth && allocInvMonth !== requestedMonth) continue;
+          }
+          const cid = alloc.invoice?.classId;
+          if (!cid || !classAccMap.has(cid)) continue;
+
+          const amt = Number(alloc.allocatedAmount || 0);
+          if (amt <= 0) continue;
+
+          const acc = classAccMap.get(cid)!;
+          acc.cashCollected += amt;
+          acc.receiptIds.add(p.id);
+          acc.paidStudentIds.add(p.studentId);
+          acc.paymentMethods[method] = (acc.paymentMethods[method] || 0) + amt;
+
+          const det = ensureStudentDetail(p.studentId, cid, p.student);
+          det.paidAmount += amt;
+          if (p.receiptNumber) det.receiptNumbers.add(p.receiptNumber);
+          if (alloc.invoice?.invoiceNumber) det.invoiceNumbers.add(alloc.invoice.invoiceNumber);
+          det.paymentMethods.add(method);
+          if (paidAt && (!det.latestPaidAt || paidAt > det.latestPaidAt)) {
+            det.latestPaidAt = paidAt;
+          }
+
+          distributeToSubjects(cid, p.studentId, alloc.invoice, { collected: amt });
+        }
+      } else {
+        // Unallocated payment fallback when student belongs to a single active class
+        const studentClassIds: string[] = [];
+        for (const [cid, stSet] of activeStudentsByClass.entries()) {
+          if (stSet.has(p.studentId)) studentClassIds.push(cid);
+        }
+        if (studentClassIds.length === 1) {
+          const cid = studentClassIds[0];
+          const amt = Number(p.amount || 0);
+          if (amt > 0 && classAccMap.has(cid)) {
+            const acc = classAccMap.get(cid)!;
+            acc.cashCollected += amt;
+            acc.receiptIds.add(p.id);
+            acc.paidStudentIds.add(p.studentId);
+            acc.paymentMethods[method] = (acc.paymentMethods[method] || 0) + amt;
+
+            const det = ensureStudentDetail(p.studentId, cid, p.student);
+            det.paidAmount += amt;
+            if (p.receiptNumber) det.receiptNumbers.add(p.receiptNumber);
+            det.paymentMethods.add(method);
+            if (paidAt && (!det.latestPaidAt || paidAt > det.latestPaidAt)) {
+              det.latestPaidAt = paidAt;
+            }
+            distributeToSubjects(cid, p.studentId, null, { collected: amt });
+          }
+        }
+      }
+    }
+
+    // 3. Aggregate Student Advance Wallet allocations
+    if (!methodFilter || methodFilter === 'ADVANCE') {
+      for (const advAlloc of advanceAllocations as any[]) {
+        const inv = advAlloc.invoice;
+        const cid = inv?.classId;
+        const studentId = advAlloc.advance?.studentId || inv?.studentId;
+        if (!inv || !cid || !studentId || !classAccMap.has(cid)) continue;
+
+        const allocAt = advAlloc.allocatedAt ? new Date(advAlloc.allocatedAt) : null;
+        if (isMonthlyMode) {
+          const invMonth = this.getInvoiceExplicitCycleMonth(inv);
+          const allocMonth =
+            allocAt && !Number.isNaN(allocAt.getTime())
+              ? `${allocAt.getFullYear()}-${String(allocAt.getMonth() + 1).padStart(2, '0')}`
+              : null;
+          if (!(invMonth ? invMonth === requestedMonth : allocMonth === requestedMonth)) continue;
+        } else if (!isInDateWindow(allocAt)) {
+          continue;
+        }
+
+        const amt = Number(advAlloc.allocatedAmount || 0);
+        if (amt <= 0) continue;
+
+        const acc = classAccMap.get(cid)!;
+        acc.advanceCollected += amt;
+        acc.receiptIds.add(`adv-${advAlloc.id}`);
+        acc.paidStudentIds.add(studentId);
+        acc.paymentMethods.ADVANCE = (acc.paymentMethods.ADVANCE || 0) + amt;
+
+        const det = ensureStudentDetail(studentId, cid, advAlloc.advance?.student);
+        det.paidAmount += amt;
+        if (advAlloc.advance?.receiptNumber) det.receiptNumbers.add(advAlloc.advance.receiptNumber);
+        if (inv.invoiceNumber) det.invoiceNumbers.add(inv.invoiceNumber);
+        det.paymentMethods.add('ADVANCE');
+        if (allocAt && (!det.latestPaidAt || allocAt > det.latestPaidAt)) {
+          det.latestPaidAt = allocAt;
+        }
+        distributeToSubjects(cid, studentId, inv, { collected: amt });
+      }
+    }
+
+    // 4. Aggregate Staff Accruals / Share per Class
+    const feeConfigs = await this.prisma.courseFeeConfig.findMany({ where: { isActive: true } });
+    for (const l of accruals as any[]) {
+      if (!isMonthlyMode && !isInDateWindow(l.occurredAt)) continue;
+      const cid = l.assignment?.classId || l.invoice?.classId;
+      if (!cid || !classAccMap.has(cid)) continue;
+
+      const staffAmt = Number(l.amount || 0);
+      const paid = Number(l.studentFeePaid || 0);
+      const studentFee = this.resolveLedgerStudentFee(l, feeConfigs);
+      const isPaidPctBasis = this.usesPaidAmountPercentageBasis(
+        l.assignment?.compensationRule,
+        l.tier,
+        l.assignment?.staffSharePercentage ?? 70,
+      );
+      const realizedAmt = isPaidPctBasis
+        ? staffAmt
+        : studentFee > 0
+        ? Math.min(staffAmt, Math.round(staffAmt * (paid / studentFee)))
+        : Math.min(staffAmt, paid);
+
+      const acc = classAccMap.get(cid)!;
+      acc.staffEntitlement += staffAmt;
+      acc.staffRealized += realizedAmt;
+    }
+
+    // 5. Build Selected Detailed Entries & Per-Class Status Counts
+    const searchLower = query.search ? query.search.trim().toLowerCase() : '';
+    const rawDetailEntries: ClassDetailedEntry[] = [];
+
+    for (const det of studentDetailMap.values()) {
+      const scKey = `${det.studentId}::${det.classId}`;
+      const subNames = Array.from(enrolledSubjectNamesByStudentClass.get(scKey) || []);
+      const subjectsLabel = subNames.length > 0 ? subNames.join(', ') : 'All Subjects';
+
+      let status: 'PAID' | 'PARTIAL' | 'UNPAID' = 'UNPAID';
+      if (det.paidAmount > 0 && det.balanceAmount <= 0) {
+        status = 'PAID';
+      } else if (det.paidAmount > 0) {
+        status = 'PARTIAL';
+      }
+
+      const acc = classAccMap.get(det.classId);
+      if (acc && status === 'PARTIAL') {
+        // tracked below via partial counts
+      }
+
+      if (!selectedClassSet.has(det.classId)) continue;
+
+      const entry: ClassDetailedEntry = {
+        studentId: det.studentId,
+        studentName: det.studentName,
+        studentCode: det.studentCode,
+        classId: det.classId,
+        className: det.className,
+        classCode: det.classCode,
+        batchName: det.batchName,
+        subjects: subjectsLabel,
+        invoiceNumbers: Array.from(det.invoiceNumbers),
+        receiptNumbers: Array.from(det.receiptNumbers),
+        paymentMethods: Array.from(det.paymentMethods),
+        latestPaidAt: det.latestPaidAt ? det.latestPaidAt.toISOString() : null,
+        billedAmount: roundMoney(det.billedAmount),
+        discountAmount: roundMoney(det.discountAmount),
+        paidAmount: roundMoney(det.paidAmount),
+        balanceAmount: roundMoney(det.balanceAmount),
+        status,
+      };
+
+      if (searchLower) {
+        const haystack = [
+          entry.studentName,
+          entry.studentCode,
+          entry.className,
+          entry.subjects,
+          ...entry.invoiceNumbers,
+          ...entry.receiptNumbers,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(searchLower)) continue;
+      }
+
+      rawDetailEntries.push(entry);
+    }
+
+    rawDetailEntries.sort((a, b) => {
+      const clsCmp = compareClassesNaturally(
+        { name: a.className, code: a.classCode },
+        { name: b.className, code: b.classCode },
+      );
+      if (clsCmp !== 0) return clsCmp;
+      return a.studentName.localeCompare(b.studentName);
+    });
+
+    // Compute per-class partial/unpaid student counts & revenue rows for selected classes
+    const selectedTotalCollected = selectedClassIds.reduce((sum, cid) => {
+      const acc = classAccMap.get(cid);
+      return sum + (acc ? acc.cashCollected + acc.advanceCollected : 0);
+    }, 0);
+
+    const classes: ClassRevenueRow[] = [];
+    for (const cid of selectedClassIds) {
+      const cls = classById.get(cid);
+      const acc = classAccMap.get(cid);
+      if (!cls || !acc) continue;
+
+      const activeStudents = activeStudentsByClass.get(cid) || new Set<string>();
+      let paidStudents = 0;
+      let partialStudents = 0;
+      let unpaidStudents = 0;
+
+      const trackedStudents = new Set<string>([...activeStudents, ...acc.paidStudentIds]);
+      for (const sid of trackedStudents) {
+        const det = studentDetailMap.get(`${sid}::${cid}`);
+        if (!det || det.paidAmount <= 0) {
+          unpaidStudents++;
+        } else if (det.balanceAmount > 0) {
+          partialStudents++;
+        } else {
+          paidStudents++;
+        }
+      }
+
+      const totalCollected = roundMoney(acc.cashCollected + acc.advanceCollected);
+      const netCollected = roundMoney(totalCollected - acc.reversals);
+      const staffRealized = roundMoney(acc.staffRealized);
+      const academyNetRevenue = roundMoney(netCollected - staffRealized);
+      const revenueSharePct =
+        selectedTotalCollected > 0
+          ? Math.round((totalCollected / selectedTotalCollected) * 1000) / 10
+          : 0;
+
+      const methodBreakdown: Record<string, number> = {};
+      for (const [k, v] of Object.entries(acc.paymentMethods)) {
+        methodBreakdown[k] = roundMoney(v);
+      }
+
+      const subjects = Array.from(acc.subjects.values())
+        .filter((s) => s.enrolledStudents.size > 0 || s.billed > 0 || s.collected > 0)
+        .map((s) => ({
+          subjectId: s.subjectId,
+          subjectName: s.subjectName,
+          enrolledStudentsCount: s.enrolledStudents.size,
+          billedAmount: roundMoney(s.billed),
+          collectedAmount: roundMoney(s.collected),
+          outstandingAmount: roundMoney(s.outstanding),
+        }));
+
+      classes.push({
+        classId: cls.id,
+        className: cls.name,
+        classCode: cls.code,
+        category: cls.category || 'ACADEMIC',
+        activeStudentsCount: activeStudents.size,
+        paidStudentsCount: paidStudents,
+        partialStudentsCount: partialStudents,
+        unpaidStudentsCount: unpaidStudents,
+        receiptsCount: acc.receiptIds.size,
+        totalBilled: roundMoney(acc.billed),
+        totalDiscounts: roundMoney(acc.discounts),
+        totalCollected,
+        cashCollected: roundMoney(acc.cashCollected),
+        advanceCollected: roundMoney(acc.advanceCollected),
+        totalReversals: roundMoney(acc.reversals),
+        netCollected,
+        totalOutstanding: roundMoney(acc.outstanding),
+        staffEntitlement: roundMoney(acc.staffEntitlement),
+        staffRealized,
+        academyNetRevenue,
+        collectionRatePct: computeCollectionRatePct(totalCollected, acc.outstanding),
+        revenueSharePct,
+        paymentMethodBreakdown: methodBreakdown,
+        subjects,
+      });
+    }
+
+    // Combined totals across all selected classes
+    const combinedPaymentMethods: Record<string, number> = {};
+    for (const c of classes) {
+      for (const [m, amt] of Object.entries(c.paymentMethodBreakdown)) {
+        combinedPaymentMethods[m] = roundMoney((combinedPaymentMethods[m] || 0) + amt);
+      }
+    }
+
+    const totalCollectedSum = roundMoney(classes.reduce((s, c) => s + c.totalCollected, 0));
+    const totalOutstandingSum = roundMoney(classes.reduce((s, c) => s + c.totalOutstanding, 0));
+    const netCollectedSum = roundMoney(classes.reduce((s, c) => s + c.netCollected, 0));
+    const staffRealizedSum = roundMoney(classes.reduce((s, c) => s + c.staffRealized, 0));
+    const academyNetSum = roundMoney(netCollectedSum - staffRealizedSum);
+
+    const combinedSummary: MultiClassCombinedSummary = {
+      selectedClassCount: classes.length,
+      totalClassesAvailable: sortedClasses.length,
+      activeStudentsCount: classes.reduce((s, c) => s + c.activeStudentsCount, 0),
+      paidStudentsCount: classes.reduce((s, c) => s + c.paidStudentsCount, 0),
+      partialStudentsCount: classes.reduce((s, c) => s + c.partialStudentsCount, 0),
+      unpaidStudentsCount: classes.reduce((s, c) => s + c.unpaidStudentsCount, 0),
+      receiptsCount: classes.reduce((s, c) => s + c.receiptsCount, 0),
+      totalBilled: roundMoney(classes.reduce((s, c) => s + c.totalBilled, 0)),
+      totalDiscounts: roundMoney(classes.reduce((s, c) => s + c.totalDiscounts, 0)),
+      totalCollected: totalCollectedSum,
+      cashCollected: roundMoney(classes.reduce((s, c) => s + c.cashCollected, 0)),
+      advanceCollected: roundMoney(classes.reduce((s, c) => s + c.advanceCollected, 0)),
+      totalReversals: roundMoney(classes.reduce((s, c) => s + c.totalReversals, 0)),
+      netCollected: netCollectedSum,
+      totalOutstanding: totalOutstandingSum,
+      staffEntitlement: roundMoney(classes.reduce((s, c) => s + c.staffEntitlement, 0)),
+      staffRealized: staffRealizedSum,
+      academyNetRevenue: academyNetSum,
+      collectionRatePct: computeCollectionRatePct(totalCollectedSum, totalOutstandingSum),
+      academyMarginPct:
+        netCollectedSum > 0 ? Math.round((academyNetSum / netCollectedSum) * 1000) / 10 : 0,
+      paymentMethodBreakdown: combinedPaymentMethods,
+    };
+
+    const availableClasses = sortedClasses.map((cls) => {
+      const acc = classAccMap.get(cls.id);
+      const totalCol = acc ? roundMoney(acc.cashCollected + acc.advanceCollected) : 0;
+      return {
+        id: cls.id,
+        name: cls.name,
+        code: cls.code,
+        category: cls.category || 'ACADEMIC',
+        activeStudentsCount: activeStudentsByClass.get(cls.id)?.size || 0,
+        totalCollected: totalCol,
+      };
+    });
+
+    return {
+      period: {
+        mode: isMonthlyMode ? 'MONTHLY' : requestedMonth === 'ALL' ? 'ALL' : 'CUSTOM',
+        month: isMonthlyMode ? requestedMonth : null,
+        label: isMonthlyMode
+          ? this.formatCycleLabel(requestedMonth)
+          : requestedMonth === 'ALL'
+          ? 'All Time'
+          : `${startDate ? startDate.toISOString().split('T')[0] : 'Start'} to ${endDate ? endDate.toISOString().split('T')[0] : 'Today'}`,
+      },
+      availableClasses,
+      selectedClassIds,
+      combinedSummary,
+      classes,
+      detailedEntries: rawDetailEntries,
     };
   }
 }

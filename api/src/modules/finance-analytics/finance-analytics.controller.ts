@@ -84,5 +84,33 @@ export class FinanceAnalyticsController {
       limit: limit ? parseInt(limit, 10) : 50,
     });
   }
+
+  /**
+   * GET /finance-analytics/reports/class-collections
+   * Detailed class-wise & multi-class combined revenue report (select any subset of classes e.g. 1st-8th).
+   */
+  @Get('reports/class-collections')
+  @Roles(
+    UserRoleType.SUPER_ADMIN,
+    UserRoleType.ACADEMY_ADMIN,
+    UserRoleType.ACCOUNTANT,
+  )
+  async getClassCollectionsReport(
+    @Query('classIds') classIds?: string,
+    @Query('month') month?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('paymentMethod') paymentMethod?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.analyticsService.getClassCollectionsReport({
+      classIds,
+      month,
+      startDate,
+      endDate,
+      paymentMethod,
+      search,
+    });
+  }
 }
 

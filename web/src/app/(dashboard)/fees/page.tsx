@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import Link from 'next/link';
 import { Header } from '@/components/layout/header';
 import { ResponsivePageContainer } from '@/components/layout/responsive-container';
 import {
@@ -104,6 +105,13 @@ import {
 import { SimpleInvoicePayload } from './_types/invoice.types';
 import { downloadOrPrintSimpleInvoice, BILLING_CYCLE_GROUPS, getCurrentMonthBillingCycle } from './_utils/invoice-print.util';
 import { formatDateTime12h } from '@/lib/utils/time-format';
+import {
+  AcademyMessageConfig,
+  DEFAULT_MESSAGE_CONFIG,
+  MessageTemplateKind,
+  getTemplateByKind,
+  renderMessageTemplate,
+} from '@/lib/message-templates';
 
 export default function FeesPage() {
   const { user } = useAuthUser();
@@ -158,12 +166,13 @@ export default function FeesPage() {
   const [reversalReason, setReversalReason] = useState('');
 
   // Payment Reminder Modal States
+  const [messageConfig, setMessageConfig] = useState<AcademyMessageConfig>(DEFAULT_MESSAGE_CONFIG);
   const [showReminderModal, setShowReminderModal] = useState(false);
   const [reminderStudent, setReminderStudent] = useState<StudentAccountSummary | null>(null);
   const [reminderPhone, setReminderPhone] = useState('');
   const [reminderMessage, setReminderMessage] = useState('');
   const [reminderCopied, setReminderCopied] = useState(false);
-  const [reminderTone, setReminderTone] = useState<'GENTLE' | 'URGENT' | 'DETAILED'>('GENTLE');
+  const [reminderTone, setReminderTone] = useState<MessageTemplateKind>('GENTLE');
 
   // Skip Monthly Fee States
   const [skipTargetStudent, setSkipTargetStudent] = useState<StudentAccountSummary | null>(null);
@@ -893,6 +902,20 @@ export default function FeesPage() {
     }
   };
 
+  const fetchMessageConfig = async (): Promise<AcademyMessageConfig> => {
+    try {
+      const res = await ApiClient.fetch<AcademyMessageConfig>('/message-config');
+      if (res) {
+        const merged = { ...DEFAULT_MESSAGE_CONFIG, ...res };
+        setMessageConfig(merged);
+        return merged;
+      }
+    } catch {
+      // Keep default templates if unavailable
+    }
+    return messageConfig;
+  };
+
   const reloadAll = async () => {
     setLoading(true);
     const curCycle = filterBillingCycle || getCurrentMonthBillingCycle();
@@ -904,6 +927,7 @@ export default function FeesPage() {
       fetchPayments(curCycle),
       fetchCoursesList(),
       fetchSalaryRevenueData(),
+      fetchMessageConfig(),
     ]);
     setLoading(false);
   };
@@ -951,48 +975,66 @@ export default function FeesPage() {
   };
 
   // ----------------------------------------------------
-  // Payment Reminder Generator
+  // Payment Reminder & Status Message Generator (Uses /message-config defaults)
   // ----------------------------------------------------
+  const getDefaultToneForStudent = (student: StudentAccountSummary): MessageTemplateKind => {
+    const normalizedStatus =
+      (student.overallStatus as string) === 'OVERDUE' ? 'UNPAID' : student.overallStatus;
+    if (normalizedStatus === 'PAID') return 'PAID';
+    if (normalizedStatus === 'PARTIAL') return 'PARTIAL';
+    return 'GENTLE';
+  };
+
   const generatePaymentReminderText = (
     student: StudentAccountSummary,
-    tone: 'GENTLE' | 'URGENT' | 'DETAILED' = 'GENTLE'
+    tone: MessageTemplateKind = 'GENTLE',
+    cfg: AcademyMessageConfig = messageConfig,
   ) => {
     const courseNames =
       student.enrolledCourses && student.enrolledCourses.length > 0
         ? student.enrolledCourses
-          .map((c) => c.courseName + (c.subjectName ? ` (${c.subjectName})` : ''))
-          .join(', ')
+            .map((c) => c.courseName + (c.subjectName ? ` (${c.subjectName})` : ''))
+            .join(', ')
         : 'Enrolled Courses';
 
-    const balanceFormatted = `₹${student.consolidatedBalance.toLocaleString()}`;
-    const billedFormatted = `₹${student.consolidatedBilled.toLocaleString()}`;
-    const paidFormatted = `₹${student.consolidatedPaid.toLocaleString()}`;
+    const balanceFormatted = `₹${student.consolidatedBalance.toLocaleString('en-IN')}`;
+    const billedFormatted = `₹${student.consolidatedBilled.toLocaleString('en-IN')}`;
+    const paidFormatted = `₹${student.consolidatedPaid.toLocaleString('en-IN')}`;
     const normalizedStatus =
       (student.overallStatus as string) === 'OVERDUE' ? 'UNPAID' : student.overallStatus;
+    const cycleLabel =
+      filterBillingCycle && filterBillingCycle !== 'ALL'
+        ? filterBillingCycle
+        : getCurrentMonthBillingCycle();
 
-    if (tone === 'URGENT') {
-      return `⚠️ *URGENT FEE PAYMENT REMINDER – RC ACADEMY*\n\nDear Parent / Guardian of *${student.name}* (${student.studentCode}),\n\nThis is an urgent notice that tuition fees of *${balanceFormatted}* for *${courseNames}* are currently *UNPAID*.\n\n📌 *Account Summary:*\n• Student: *${student.name}* (Adm: ${student.admissionNumber})\n• Pending Balance: *${balanceFormatted}*\n• Status: *UNPAID*\n\nKindly clear the pending dues immediately to ensure uninterrupted class attendance and exam privileges.\n\n💳 *Payment Modes:*\n• Academy Counter: Cash, Card, or Cheque\n• Online UPI: rcacademy@upi\n\n_If already paid in the last 24 hours, kindly ignore this message and share the transaction slip._\n\nFor assistance: +91 98765 43210\n*RC Academy Accounts Office*`;
-    }
-
-    if (tone === 'DETAILED') {
-      return `*RC ACADEMY – DETAILED FEE STATEMENT & REMINDER*\n\nDear Parent / Guardian,\n\nPlease find the fee status summary for *${student.name}* (${student.studentCode}):\n\n📚 *Enrolled Course(s):* ${courseNames}\n💵 *Total Billed:* ${billedFormatted}\n✅ *Paid to Date:* ${paidFormatted}\n🔴 *Outstanding Balance:* *${balanceFormatted}*\n📌 *Account Status:* ${normalizedStatus}\n\nKindly arrange to clear the balance amount at your earliest convenience.\n\n💳 *Payment Methods:*\n• Academy Front Desk: Cash / Cheque / POS Card\n• UPI ID: rcacademy@upi\n\n_Please disregard this reminder if payment has already been completed._\n\n*RC Academy Administration*`;
-    }
-
-    // Default: GENTLE
-    return `*RC ACADEMY – FEE PAYMENT REMINDER*\n\nDear Parent / Guardian of *${student.name}* (${student.studentCode}),\n\nGreetings from RC Academy! 🌟\n\nThis is a friendly reminder regarding the pending tuition fee for *${courseNames}*.\n\n💰 *Outstanding Balance:* *${balanceFormatted}*\n📌 *Status:* ${normalizedStatus}\n\nKindly arrange to clear the outstanding dues at your earliest convenience.\n\n💳 *Payment Options:*\n• Pay at Academy Desk (Cash / Cheque / Card)\n• UPI: rcacademy@upi\n\n_If you have already processed the payment, please disregard this message._\n\nThank you for your cooperation!\n\nWarm regards,\n*Accounts Department*\n*RC Academy*`;
+    const template = getTemplateByKind(cfg, tone);
+    return renderMessageTemplate(template, cfg, {
+      studentName: student.name,
+      studentCode: student.studentCode,
+      admissionNumber: student.admissionNumber,
+      courses: courseNames,
+      billingCycle: cycleLabel,
+      billedAmount: billedFormatted,
+      paidAmount: paidFormatted,
+      balanceAmount: balanceFormatted,
+      status: normalizedStatus,
+    });
   };
 
-  const handleOpenReminderModal = (account: StudentAccountSummary) => {
+  const handleOpenReminderModal = async (account: StudentAccountSummary) => {
+    const defaultTone = getDefaultToneForStudent(account);
     setReminderStudent(account);
     setReminderPhone(account.phone || '');
-    setReminderTone('GENTLE');
+    setReminderTone(defaultTone);
     setReminderCopied(false);
-    const msg = generatePaymentReminderText(account, 'GENTLE');
-    setReminderMessage(msg);
+    setReminderMessage(generatePaymentReminderText(account, defaultTone, messageConfig));
     setShowReminderModal(true);
+
+    const latestCfg = await fetchMessageConfig();
+    setReminderMessage(generatePaymentReminderText(account, defaultTone, latestCfg));
   };
 
-  const handleToneChange = (tone: 'GENTLE' | 'URGENT' | 'DETAILED') => {
+  const handleToneChange = (tone: MessageTemplateKind) => {
     setReminderTone(tone);
     if (reminderStudent) {
       const msg = generatePaymentReminderText(reminderStudent, tone);
@@ -3743,20 +3785,25 @@ export default function FeesPage() {
                                 </button>
                               )}
 
-                              {account.overallStatus !== 'SKIPPED' &&
-                                (account.consolidatedBalance > 0 ||
-                                  account.overallStatus === 'UNPAID' ||
-                                  (account.overallStatus as string) === 'OVERDUE') && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenReminderModal(account)}
-                                    title="Send Payment Reminder"
-                                    aria-label="Send Payment Reminder"
-                                    className="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 inline-flex items-center justify-center transition cursor-pointer shadow-2xs"
-                                  >
-                                    <Bell className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
+                              {account.overallStatus !== 'SKIPPED' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReminderModal(account)}
+                                  title={
+                                    account.overallStatus === 'PAID'
+                                      ? 'Send Payment Status Confirmation'
+                                      : 'Send Payment Reminder / Status Message'
+                                  }
+                                  aria-label="Send Payment Status or Reminder Message"
+                                  className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center transition cursor-pointer shadow-2xs ${
+                                    account.overallStatus === 'PAID'
+                                      ? 'border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700'
+                                      : 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700'
+                                  }`}
+                                >
+                                  <Bell className="w-3.5 h-3.5" />
+                                </button>
+                              )}
 
                               <button
                                 type="button"
@@ -6750,8 +6797,8 @@ export default function FeesPage() {
         <Modal
           isOpen={showReminderModal}
           onClose={() => setShowReminderModal(false)}
-          title="Payment Due Reminder"
-          description={`Generate and share fee payment reminder for ${reminderStudent?.name || 'Student'}`}
+          title="Payment Status & Reminder Message"
+          description={`Generate and share configured payment status or reminder message for ${reminderStudent?.name || 'Student'}`}
           maxWidth="2xl"
         >
           {reminderStudent && (
@@ -6829,40 +6876,49 @@ export default function FeesPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Reminder Template / Tone
-                  </label>
-                  <div className="flex items-center gap-1.5 bg-neutral-100 p-1 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => handleToneChange('GENTLE')}
-                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${reminderTone === 'GENTLE'
-                          ? 'bg-white text-black shadow-xs'
-                          : 'text-neutral-600 hover:text-black'
-                        }`}
-                    >
-                      Gentle
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToneChange('URGENT')}
-                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${reminderTone === 'URGENT'
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-neutral-700">
+                      Configured Message Template
+                    </label>
+                    {isSuperAdmin && (
+                      <Link
+                        href="/message-configuration"
+                        className="text-[10px] font-semibold text-[#CC6B00] hover:underline"
+                      >
+                        Edit Defaults
+                      </Link>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 bg-neutral-100 p-1 rounded-lg">
+                    {(
+                      [
+                        { id: 'GENTLE', label: 'Gentle' },
+                        { id: 'URGENT', label: 'Urgent' },
+                        { id: 'DETAILED', label: 'Statement' },
+                        { id: 'PAID', label: 'Paid Status' },
+                        { id: 'PARTIAL', label: 'Partial' },
+                      ] as const
+                    ).map((t) => {
+                      const active = reminderTone === t.id;
+                      const activeClass =
+                        t.id === 'URGENT'
                           ? 'bg-red-500 text-white shadow-xs'
-                          : 'text-neutral-600 hover:text-black'
-                        }`}
-                    >
-                      Urgent Unpaid
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToneChange('DETAILED')}
-                      className={`flex-1 py-1 text-[11px] font-semibold rounded-md transition-all ${reminderTone === 'DETAILED'
-                          ? 'bg-white text-black shadow-xs'
-                          : 'text-neutral-600 hover:text-black'
-                        }`}
-                    >
-                      Statement
-                    </button>
+                          : t.id === 'PAID'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'bg-white text-black shadow-xs';
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => handleToneChange(t.id)}
+                          className={`flex-1 min-w-[64px] py-1 px-1.5 text-[10.5px] font-semibold rounded-md transition-all cursor-pointer ${
+                            active ? activeClass : 'text-neutral-600 hover:text-black'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -6872,7 +6928,7 @@ export default function FeesPage() {
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-semibold text-neutral-700 flex items-center gap-1.5">
                     <MessageSquare className="w-3.5 h-3.5 text-[#FF8500]" />
-                    Reminder Message (Editable)
+                    Reminder / Status Message (Editable)
                   </label>
                   <span className="text-[10px] text-neutral-400 font-mono">
                     {reminderMessage.length} characters
@@ -6893,9 +6949,9 @@ export default function FeesPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    setReminderMessage((prev) => `${prev}\n\n⚠️ *Due Date:* Please clear the dues on or before Friday.`)
+                    setReminderMessage((prev) => `${prev}\n\n${messageConfig.dueDateNoteText || DEFAULT_MESSAGE_CONFIG.dueDateNoteText}`)
                   }
-                  className="px-2 py-0.5 text-[11px] bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded transition-colors"
+                  className="px-2 py-0.5 text-[11px] bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded transition-colors cursor-pointer"
                 >
                   + Due Date
                 </button>
@@ -6904,19 +6960,21 @@ export default function FeesPage() {
                   onClick={() =>
                     setReminderMessage(
                       (prev) =>
-                        `${prev}\n\n🏦 *Bank Details:*\nBank: HDFC Bank\nA/C No: 50100234567890\nIFSC: HDFC0001234\nBranch: Main Branch`
+                        `${prev}\n\n🏦 *Bank Details:*\n${messageConfig.bankDetailsText || DEFAULT_MESSAGE_CONFIG.bankDetailsText}`,
                     )
                   }
-                  className="px-2 py-0.5 text-[11px] bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded transition-colors"
+                  className="px-2 py-0.5 text-[11px] bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded transition-colors cursor-pointer"
                 >
                   + Bank Account
                 </button>
                 <button
                   type="button"
                   onClick={() =>
-                    setReminderMessage((prev) => `${prev}\n\n📲 *UPI Payment Link:* upi://pay?pa=rcacademy@upi&pn=RCAcademy`)
+                    setReminderMessage(
+                      (prev) => `${prev}\n\n📲 *UPI Payment Link:* ${messageConfig.upiPayLink || DEFAULT_MESSAGE_CONFIG.upiPayLink}`,
+                    )
                   }
-                  className="px-2 py-0.5 text-[11px] bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded transition-colors"
+                  className="px-2 py-0.5 text-[11px] bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded transition-colors cursor-pointer"
                 >
                   + UPI Link
                 </button>
@@ -6926,9 +6984,9 @@ export default function FeesPage() {
                     const fresh = generatePaymentReminderText(reminderStudent, reminderTone);
                     setReminderMessage(fresh);
                   }}
-                  className="px-2 py-0.5 text-[11px] text-[#FF8500] hover:underline transition-colors ml-auto font-medium"
+                  className="px-2 py-0.5 text-[11px] text-[#FF8500] hover:underline transition-colors ml-auto font-medium cursor-pointer"
                 >
-                  Reset Message
+                  Reset to Default
                 </button>
               </div>
 

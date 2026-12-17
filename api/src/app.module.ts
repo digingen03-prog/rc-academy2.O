@@ -15,6 +15,7 @@ import { SalaryModule } from './modules/salary/salary.module';
 import { ScheduleModule } from './modules/schedule/schedule.module';
 import { FinanceAnalyticsModule } from './modules/finance-analytics/finance-analytics.module';
 import { ExpensesModule } from './modules/expenses/expenses.module';
+import { MessageConfigModule } from './modules/message-config/message-config.module';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { ExpensesModule } from './modules/expenses/expenses.module';
     ScheduleModule,
     FinanceAnalyticsModule,
     ExpensesModule,
+    MessageConfigModule,
   ],
 })
 export class AppModule {}

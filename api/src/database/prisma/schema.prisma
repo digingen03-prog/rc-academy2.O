@@ -1304,6 +1304,25 @@ model AcademyScheduleConfig {
   @@map("academy_schedule_configs")
 }
 
+model AcademyMessageConfig {
+  id                     String   @id @default(uuid())
+  academyName            String   @default("RC Academy")
+  supportPhone           String   @default("+91 98765 43210")
+  upiId                  String   @default("rcacademy@upi")
+  upiPayLink             String   @default("upi://pay?pa=rcacademy@upi&pn=RCAcademy")
+  bankDetailsText        String   @default("Bank: HDFC Bank\nA/C No: 50100234567890\nIFSC: HDFC0001234\nBranch: Main Branch")
+  dueDateNoteText        String   @default("⚠️ *Due Date:* Please clear the dues on or before Friday.")
+  gentleReminderTemplate String   @db.Text
+  urgentReminderTemplate String   @db.Text
+  detailedStatusTemplate String   @db.Text
+  paymentPaidTemplate    String   @db.Text
+  paymentPartialTemplate String   @db.Text
+  updatedById            String?
+  updatedAt              DateTime @default(now()) @updatedAt
+
+  @@map("academy_message_configs")
+}
+
 // ----------------------------------------------------
 // 12. INSTITUTIONAL EXPENSES & APPROVAL WORKFLOW
 // ----------------------------------------------------
