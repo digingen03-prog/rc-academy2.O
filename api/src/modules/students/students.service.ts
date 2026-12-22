@@ -1170,7 +1170,9 @@ export class StudentsService {
       throw new NotFoundException(`Enrollment ${enrollmentId} not found for student ${studentId}`);
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const classId = enrollment.batch?.classId;
+
+    const result = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.studentBatchEnrollment.update({
         where: { id: enrollmentId },
         data: {
@@ -1178,6 +1180,54 @@ export class StudentsService {
           endDate: new Date(),
         },
       });
+
+      let remainingInClass: Array<{ id: string }> = [];
+      if (classId && (tx as any).studentBatchEnrollment?.findMany) {
+        remainingInClass = await tx.studentBatchEnrollment.findMany({
+          where: {
+            id: { not: enrollmentId },
+            studentId,
+            isActive: true,
+            batch: { classId },
+          },
+          select: { id: true },
+          orderBy: { startDate: 'asc' },
+        });
+      }
+
+      // Clean up or re-link unpaid zero-payment invoices associated with the deactivated enrollment/class
+      if (classId && (tx as any).feeInvoice?.findMany) {
+        if (remainingInClass.length === 0) {
+          const unpaidClassInvoices = await tx.feeInvoice.findMany({
+            where: {
+              studentId,
+              classId,
+              status: InvoiceStatus.UNPAID,
+              paidAmount: { lte: 0 },
+              allocations: { none: {} },
+              ...((tx as any).studentAdvanceAllocation
+                ? { advanceAllocations: { none: {} } }
+                : {}),
+            },
+            select: { id: true },
+          });
+          const invIds = unpaidClassInvoices.map((i) => i.id);
+          if (invIds.length > 0) {
+            if ((tx as any).feeAdjustment?.deleteMany) {
+              await tx.feeAdjustment.deleteMany({ where: { invoiceId: { in: invIds } } });
+            }
+            if ((tx as any).feeInvoiceLine?.deleteMany) {
+              await tx.feeInvoiceLine.deleteMany({ where: { invoiceId: { in: invIds } } });
+            }
+            await tx.feeInvoice.deleteMany({ where: { id: { in: invIds } } });
+          }
+        } else if ((tx as any).feeInvoice?.updateMany) {
+          await tx.feeInvoice.updateMany({
+            where: { studentId, enrollmentId },
+            data: { enrollmentId: remainingInClass[0].id },
+          });
+        }
+      }
 
       await tx.auditLog.create({
         data: {
@@ -1194,8 +1244,24 @@ export class StudentsService {
         },
       });
 
-      return updated;
+      return { updated, remainingPrimaryEnrollmentId: remainingInClass[0]?.id || null };
     });
+
+    if (result.remainingPrimaryEnrollmentId) {
+      try {
+        await this.feesService.createCourseInvoiceForEnrollment(
+          result.remainingPrimaryEnrollmentId,
+          'MONTHLY',
+          actorId,
+        );
+      } catch (err: any) {
+        this.logger.warn(
+          `Could not sync invoice after enrollment deactivation ${enrollmentId}: ${err.message}`,
+        );
+      }
+    }
+
+    return result.updated;
   }
 
   async getStudentEnrollments(studentId: string, user?: any) {

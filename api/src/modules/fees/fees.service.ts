@@ -191,6 +191,47 @@ export function isPaymentInBillingCycle(payment: any, cycle: ParsedCycle): boole
   return paidDate >= cycle.startOfMonth && paidDate <= cycle.endOfMonth;
 }
 
+/**
+ * Returns true when an invoice is completely unpaid (no cash/advance allocations) and belongs
+ * to a deactivated/historical enrollment (`enrollment.isActive === false` or a class where the
+ * student only has inactive historical enrollments and no active enrollment).
+ */
+export function isStaleHistoricalUnpaidInvoice(
+  inv: any,
+  activeClassIds: Set<string>,
+  inactiveClassIds?: Set<string>,
+): boolean {
+  if (!inv) return false;
+  const paidAmt = Number(inv.paidAmount || 0);
+  const activePaymentAllocs = Array.isArray(inv.allocations)
+    ? inv.allocations.filter((a: any) => !a.isReversed)
+    : [];
+  const advanceAllocs = Array.isArray(inv.advanceAllocations) ? inv.advanceAllocations : [];
+  if (
+    paidAmt > 0 ||
+    activePaymentAllocs.length > 0 ||
+    advanceAllocs.length > 0 ||
+    (inv.status && inv.status !== InvoiceStatus.UNPAID && inv.status !== 'UNPAID')
+  ) {
+    return false;
+  }
+
+  if (inv.enrollment && inv.enrollment.isActive === false) {
+    return true;
+  }
+
+  if (
+    inv.classId &&
+    inactiveClassIds &&
+    inactiveClassIds.has(inv.classId) &&
+    !activeClassIds.has(inv.classId)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 @Injectable()
 export class FeesService {
   private readonly logger = new Logger(FeesService.name);
@@ -1940,29 +1981,39 @@ export class FeesService {
             ...(dto.invoiceId ? { id: { not: dto.invoiceId } } : {}),
           },
           include: {
+            enrollment: { select: { id: true, isActive: true } },
             lines: true,
             allocations: { where: { isReversed: false }, include: { payment: true } },
+            ...( (tx as any).studentAdvanceAllocation ? { advanceAllocations: { select: { id: true } } } : {}),
           },
           orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }],
         });
 
-        const openInvoices = requestedParsedCycle
-          ? allOpenInvoices.filter((inv) =>
-              isInvoiceInBillingCycle(inv, requestedParsedCycle),
-            )
-          : allOpenInvoices;
-
-        let queue = targetInvoice ? [targetInvoice, ...openInvoices] : openInvoices;
-
-        // Deduplicate unpaid invoices by Standard (classId) and ensure unpaid invoice amounts match the Standard Fee Rule
-        const activeEnrollments = await tx.studentBatchEnrollment.findMany({
-          where: { studentId: dto.studentId, isActive: true },
+        const allStudentEnrollments = await tx.studentBatchEnrollment.findMany({
+          where: { studentId: dto.studentId },
           include: {
             batch: { include: { class: true } },
             subject: true,
           },
         });
+        const activeEnrollments = allStudentEnrollments.filter((e: any) => e.isActive);
+        const activeClassIdSet = new Set<string>(
+          activeEnrollments.map((e: any) => e.batch?.class?.id).filter(Boolean),
+        );
+        const inactiveClassIdSet = new Set<string>(
+          allStudentEnrollments.filter((e: any) => !e.isActive).map((e: any) => e.batch?.class?.id).filter(Boolean),
+        );
 
+        const openInvoices = (requestedParsedCycle
+          ? allOpenInvoices.filter((inv) =>
+              isInvoiceInBillingCycle(inv, requestedParsedCycle),
+            )
+          : allOpenInvoices
+        ).filter((inv) => !isStaleHistoricalUnpaidInvoice(inv, activeClassIdSet, inactiveClassIdSet));
+
+        let queue = targetInvoice ? [targetInvoice, ...openInvoices] : openInvoices;
+
+        // Deduplicate unpaid invoices by Standard (classId) and ensure unpaid invoice amounts match the Standard Fee Rule
         const enrolledClassesMap = new Map<string, typeof activeEnrollments>();
         for (const en of activeEnrollments) {
           const list = enrolledClassesMap.get(en.batch.class.id) || [];
@@ -2631,6 +2682,7 @@ export class FeesService {
         feeInvoices: {
           where: { status: { not: InvoiceStatus.CANCELLED } },
           include: {
+            enrollment: { select: { id: true, isActive: true } },
             class: true,
             subject: true,
             batch: true,
@@ -2667,17 +2719,31 @@ export class FeesService {
     const now = new Date();
 
     // Group active enrollments by class so we can determine the configured Fee Rule per Standard
+    const activeEnrollmentsList = student.batchEnrollments.filter((e) => e.isActive);
+    const activeClassIdsSet = new Set<string>(
+      activeEnrollmentsList.map((e) => e.batch?.class?.id).filter(Boolean),
+    );
+    const inactiveClassIdsSet = new Set<string>(
+      student.batchEnrollments
+        .filter((e) => !e.isActive)
+        .map((e) => e.batch?.class?.id)
+        .filter(Boolean),
+    );
+
     const enrolledClassesMap = new Map<string, typeof student.batchEnrollments>();
-    for (const en of student.batchEnrollments.filter((e) => e.isActive)) {
+    for (const en of activeEnrollmentsList) {
       const list = enrolledClassesMap.get(en.batch.class.id) || [];
       list.push(en);
       enrolledClassesMap.set(en.batch.class.id, list);
     }
 
-    // Filter student invoices by target billing cycle if specified
-    const cycleScopedInvoices = parsedCycle
-      ? student.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle))
-      : student.feeInvoices;
+    // Filter student invoices by target billing cycle if specified, and ignore stale unpaid invoices
+    // belonging to deactivated/historical enrollments
+    const cycleScopedInvoices = (
+      parsedCycle
+        ? student.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle))
+        : student.feeInvoices
+    ).filter((inv) => !isStaleHistoricalUnpaidInvoice(inv, activeClassIdsSet, inactiveClassIdsSet));
 
     // Deduplicate unpaid invoices by Standard (classId) so students never get billed multiple times per subject,
     // and ensure any unpaid invoice follows the configured Standard Fee Rule amount
@@ -3279,7 +3345,19 @@ export class FeesService {
       andConditions.push({
         OR: [
           { batchEnrollments: { some: { batch: { classId: query.classId }, isActive: true } } },
-          { feeInvoices: { some: { classId: query.classId } } },
+          {
+            feeInvoices: {
+              some: {
+                classId: query.classId,
+                status: { not: InvoiceStatus.CANCELLED },
+                OR: [
+                  { paidAmount: { gt: 0 } },
+                  { enrollment: { isActive: true } },
+                  { enrollmentId: null },
+                ],
+              },
+            },
+          },
         ],
       });
     }
@@ -3298,7 +3376,6 @@ export class FeesService {
         orderBy: { createdAt: 'desc' },
         include: {
           batchEnrollments: {
-            where: { isActive: true },
             include: {
               batch: { include: { class: true } },
               subject: true,
@@ -3307,6 +3384,7 @@ export class FeesService {
           feeInvoices: {
             where: { status: { not: InvoiceStatus.CANCELLED } },
             include: {
+              enrollment: { select: { id: true, isActive: true } },
               class: true,
               subject: true,
               batch: true,
@@ -3324,7 +3402,7 @@ export class FeesService {
 
     const classIds = new Set<string>();
     for (const s of students) {
-      for (const en of s.batchEnrollments) {
+      for (const en of s.batchEnrollments.filter((e) => e.isActive !== false)) {
         if (en.batch?.class?.id) {
           classIds.add(en.batch.class.id);
         }
@@ -3389,6 +3467,17 @@ export class FeesService {
       let hasOverdue = false;
       const now = new Date();
 
+      const activeEnrollments = s.batchEnrollments.filter((e) => e.isActive !== false);
+      const activeClassIdsSet = new Set<string>(
+        activeEnrollments.map((e) => e.batch?.class?.id).filter(Boolean),
+      );
+      const inactiveClassIdsSet = new Set<string>(
+        s.batchEnrollments
+          .filter((e) => e.isActive === false)
+          .map((e) => e.batch?.class?.id)
+          .filter(Boolean),
+      );
+
       let targetInvoices = s.feeInvoices;
       if (query.billingCycle && query.billingCycle !== 'ALL') {
         const parsedCycle = parseBillingCycle(query.billingCycle);
@@ -3396,10 +3485,13 @@ export class FeesService {
           targetInvoices = s.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle));
         }
       }
+      targetInvoices = targetInvoices.filter(
+        (inv) => !isStaleHistoricalUnpaidInvoice(inv, activeClassIdsSet, inactiveClassIdsSet),
+      );
 
       // Group active enrollments by class to resolve pricing rules for each Standard
       const enrolledClassesMap = new Map<string, typeof s.batchEnrollments>();
-      for (const en of s.batchEnrollments) {
+      for (const en of activeEnrollments) {
         const list = enrolledClassesMap.get(en.batch.class.id) || [];
         list.push(en);
         enrolledClassesMap.set(en.batch.class.id, list);
@@ -3608,7 +3700,7 @@ export class FeesService {
         phone: s.phone,
         status: s.status,
         enrolledCourses: [
-          ...s.batchEnrollments.map((e) => ({
+          ...activeEnrollments.map((e) => ({
             courseId: e.batch.class.id,
             courseName: e.batch.class.name,
             courseCode: e.batch.class.code,
@@ -3617,8 +3709,13 @@ export class FeesService {
             subjectId: e.subjectId || null,
             subjectName: e.subject?.name || null,
           })),
-          ...s.feeInvoices
-            .filter((inv) => Boolean(inv.class) && !s.batchEnrollments.some((e) => e.batch?.class?.id === inv.classId))
+          ...deduplicatedInvoices
+            .filter(
+              (inv) =>
+                Boolean(inv.class) &&
+                !activeEnrollments.some((e) => e.batch?.class?.id === inv.classId) &&
+                (inv.paidAmount.gt(0) || activeEnrollments.length === 0),
+            )
             .map((inv) => ({
               courseId: inv.class!.id,
               courseName: inv.class!.name,
@@ -3629,7 +3726,7 @@ export class FeesService {
               subjectName: inv.subject?.name || null,
             })),
         ],
-        courseInvoicesCount: s.feeInvoices.length,
+        courseInvoicesCount: deduplicatedInvoices.length,
         consolidatedBilled: billed.toNumber(),
         consolidatedPaid: paid.toNumber(),
         consolidatedBalance: balance.toNumber(),
@@ -3749,6 +3846,7 @@ export class FeesService {
         feeInvoices: {
           where: { status: { not: InvoiceStatus.CANCELLED } },
           include: {
+            enrollment: { select: { id: true, isActive: true } },
             allocations: {
               where: { isReversed: false },
               include: { payment: true },
@@ -3880,10 +3978,22 @@ export class FeesService {
         return config;
       };
 
-      // Filter class invoices by cycle
-      const cycleInvoices = parsedCycle
-        ? c.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle))
-        : c.feeInvoices;
+      // Filter class invoices by cycle and exclude stale unpaid invoices from deactivated enrollments
+      const activeStudentIdSet = new Set<string>(studentEnrollmentsMap.keys());
+      const cycleInvoices = (
+        parsedCycle
+          ? c.feeInvoices.filter((inv) => isInvoiceInBillingCycle(inv, parsedCycle))
+          : c.feeInvoices
+      ).filter(
+        (inv) =>
+          !(
+            inv.paidAmount.lte(0) &&
+            inv.allocations.length === 0 &&
+            inv.status === InvoiceStatus.UNPAID &&
+            (inv as any).enrollment?.isActive === false &&
+            !activeStudentIdSet.has(inv.studentId)
+          ),
+      );
 
       // Calculate payments collected for this specific class in this cycle
       let classCollected = new Decimal(0);

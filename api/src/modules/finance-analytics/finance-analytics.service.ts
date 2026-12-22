@@ -20,6 +20,7 @@ import {
   computeCollectionRatePct,
   roundMoney,
 } from './class-collections-report.helper';
+import { isStaleHistoricalUnpaidInvoice } from '../fees/fees.service';
 
 @Injectable()
 export class FinanceAnalyticsService {
@@ -2216,6 +2217,7 @@ export class FinanceAnalyticsService {
         ? (this.prisma as any).feeInvoice.findMany({
             where: { status: { not: 'CANCELLED' } },
             include: {
+              enrollment: { select: { id: true, isActive: true } },
               student: {
                 select: {
                   id: true,
@@ -2529,10 +2531,17 @@ export class FinanceAnalyticsService {
       }
     };
 
-    // 1. Aggregate Invoices matching period
-    const matchedInvoices = (invoices as any[]).filter(
-      (inv) => inv.classId && classAccMap.has(inv.classId) && doesInvoiceMatchPeriod(inv),
-    );
+    // 1. Aggregate Invoices matching period (excluding stale unpaid historical-enrollment invoices)
+    const matchedInvoices = (invoices as any[]).filter((inv) => {
+      if (!inv.classId || !classAccMap.has(inv.classId) || !doesInvoiceMatchPeriod(inv)) {
+        return false;
+      }
+      const isStudentActiveInClass = activeStudentsByClass.get(inv.classId)?.has(inv.studentId);
+      const studentActiveClasses = isStudentActiveInClass
+        ? new Set<string>([inv.classId])
+        : new Set<string>();
+      return !isStaleHistoricalUnpaidInvoice(inv, studentActiveClasses);
+    });
     for (const inv of matchedInvoices) {
       const acc = classAccMap.get(inv.classId)!;
       const netBilled = getInvoiceNetPayable(inv);

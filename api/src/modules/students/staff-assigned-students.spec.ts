@@ -442,5 +442,32 @@ describe('Staff Assigned Students & Dashboard Scoping Regression Suite', () => {
         }),
       );
     });
+
+    it('should delete leftover unpaid zero-allocation invoices when deactivating the last active enrollment in a class', async () => {
+      mockPrisma.studentBatchEnrollment.findUnique.mockResolvedValue({
+        id: 'en-9-hist',
+        studentId: 'stu-shaswant',
+        batchId: 'batch-9',
+        batch: { classId: 'cls-9', name: '2026-2027', class: { id: 'cls-9', name: '9th Standard' } },
+        subject: null,
+      });
+      mockPrisma.studentBatchEnrollment.update.mockResolvedValue({
+        id: 'en-9-hist',
+        isActive: false,
+      });
+      mockPrisma.studentBatchEnrollment.findMany.mockResolvedValue([]);
+      mockPrisma.feeInvoice.findMany.mockResolvedValue([{ id: 'inv-9th-stale' }]);
+      mockPrisma.feeAdjustment = { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) };
+      mockPrisma.feeInvoiceLine = { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) };
+
+      await studentsService.deactivateEnrollment('stu-shaswant', 'en-9-hist', 'admin-1');
+
+      expect(mockPrisma.feeInvoiceLine.deleteMany).toHaveBeenCalledWith({
+        where: { invoiceId: { in: ['inv-9th-stale'] } },
+      });
+      expect(mockPrisma.feeInvoice.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['inv-9th-stale'] } },
+      });
+    });
   });
 });

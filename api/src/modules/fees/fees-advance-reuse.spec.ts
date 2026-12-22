@@ -441,4 +441,190 @@ describe('FeesService - Student Advance Reuse in Fee Collection', () => {
       recordedBy: 'RC SuperAdmin',
     });
   });
+
+  it('excludes unpaid invoices from deactivated historical enrollments and hides prior-month courses in December /fees view', async () => {
+    const shaswantInvoices = [
+      {
+        id: 'inv-9th-stale',
+        invoiceNumber: 'INV-2026-00214',
+        studentId: 'stu-shaswant',
+        enrollmentId: 'en-9-hist',
+        enrollment: { id: 'en-9-hist', isActive: false },
+        classId: 'cls-9',
+        class: { id: 'cls-9', name: '9th Standard', code: 'STD09' },
+        subjectId: null,
+        subject: null,
+        batchId: 'b-9',
+        batch: { id: 'b-9', name: '2026-2027' },
+        billingPeriod: 'MONTHLY',
+        totalAmount: new Decimal(1200),
+        discountAmount: new Decimal(0),
+        paidAmount: new Decimal(0),
+        balanceAmount: new Decimal(1200),
+        status: InvoiceStatus.UNPAID,
+        dueDate: new Date('2026-12-10T00:00:00Z'),
+        createdAt: new Date('2026-12-04T13:18:13Z'),
+        lines: [],
+        adjustments: [],
+        allocations: [],
+      },
+    ];
+
+    const mukunthanInvoices = [
+      {
+        id: 'inv-6th-dec',
+        invoiceNumber: 'INV-2026-00239',
+        studentId: 'stu-mukunthan',
+        enrollmentId: 'en-6-act',
+        enrollment: { id: 'en-6-act', isActive: true },
+        classId: 'cls-6',
+        class: { id: 'cls-6', name: '6th Standard', code: 'STD06' },
+        subjectId: null,
+        subject: null,
+        batchId: 'b-6',
+        batch: { id: 'b-6', name: '2026-2027' },
+        billingPeriod: 'MONTHLY',
+        totalAmount: new Decimal(900),
+        discountAmount: new Decimal(0),
+        paidAmount: new Decimal(0),
+        balanceAmount: new Decimal(900),
+        status: InvoiceStatus.UNPAID,
+        dueDate: new Date('2026-12-10T00:00:00Z'),
+        createdAt: new Date('2026-12-04T13:30:00Z'),
+        lines: [],
+        adjustments: [],
+        allocations: [],
+      },
+      {
+        id: 'inv-7th-nov-paid',
+        invoiceNumber: 'INV-2026-00179',
+        studentId: 'stu-mukunthan',
+        enrollmentId: 'en-7-hist',
+        enrollment: { id: 'en-7-hist', isActive: false },
+        classId: 'cls-7',
+        class: { id: 'cls-7', name: '7th Standard', code: 'STD07' },
+        subjectId: null,
+        subject: null,
+        batchId: 'b-7',
+        batch: { id: 'b-7', name: '2026-2027' },
+        billingPeriod: 'MONTHLY',
+        totalAmount: new Decimal(900),
+        discountAmount: new Decimal(0),
+        paidAmount: new Decimal(900),
+        balanceAmount: new Decimal(0),
+        status: InvoiceStatus.PAID,
+        dueDate: new Date('2026-11-30T00:00:00Z'),
+        createdAt: new Date('2026-11-15T10:00:00Z'),
+        lines: [],
+        adjustments: [],
+        allocations: [
+          {
+            id: 'al-nov-7',
+            allocatedAmount: new Decimal(900),
+            isReversed: false,
+            payment: {
+              id: 'pay-nov-7',
+              receiptNumber: 'REC-2026-00101',
+              paidAt: new Date('2026-11-20T10:00:00Z'),
+              paymentMethod: PaymentMethod.UPI,
+              notes: '[Cycle: November 2026]',
+              recordedBy: { firstName: 'Admin', lastName: 'User' },
+            },
+          },
+        ],
+      },
+    ];
+
+    const studentsList = [
+      {
+        id: 'stu-shaswant',
+        studentCode: 'STU-62911893',
+        admissionNumber: 'ADM-62911893',
+        firstName: 'Shaswant',
+        lastName: '-',
+        email: null,
+        phone: null,
+        status: 'ACTIVE',
+        batchEnrollments: [
+          {
+            id: 'en-8-act',
+            isActive: true,
+            batchId: 'b-8',
+            subjectId: null,
+            batch: { id: 'b-8', name: '2026-2027', class: { id: 'cls-8', name: '8th Standard', code: 'STD08' } },
+            subject: null,
+          },
+          {
+            id: 'en-9-hist',
+            isActive: false,
+            batchId: 'b-9',
+            subjectId: null,
+            batch: { id: 'b-9', name: '2026-2027', class: { id: 'cls-9', name: '9th Standard', code: 'STD09' } },
+            subject: null,
+          },
+        ],
+        feeInvoices: shaswantInvoices,
+      },
+      {
+        id: 'stu-mukunthan',
+        studentCode: 'STU-04134812',
+        admissionNumber: 'ADM-04134812',
+        firstName: 'Mukunthan',
+        lastName: '-',
+        email: null,
+        phone: null,
+        status: 'ACTIVE',
+        batchEnrollments: [
+          {
+            id: 'en-6-act',
+            isActive: true,
+            batchId: 'b-6',
+            subjectId: null,
+            batch: { id: 'b-6', name: '2026-2027', class: { id: 'cls-6', name: '6th Standard', code: 'STD06' } },
+            subject: null,
+          },
+          {
+            id: 'en-7-hist',
+            isActive: false,
+            batchId: 'b-7',
+            subjectId: null,
+            batch: { id: 'b-7', name: '2026-2027', class: { id: 'cls-7', name: '7th Standard', code: 'STD07' } },
+            subject: null,
+          },
+        ],
+        feeInvoices: mukunthanInvoices,
+      },
+    ];
+
+    mockPrisma.student.count = jest.fn().mockResolvedValue(2);
+    mockPrisma.student.findMany = jest.fn().mockResolvedValue(studentsList);
+    mockPrisma.student.findUnique.mockImplementation(async ({ where }: any) => {
+      const found = studentsList.find((s) => s.id === where.id);
+      return found ? { ...found, guardians: [] } : null;
+    });
+    mockPrisma.studentAdvance.findMany.mockResolvedValue([]);
+    mockPrisma.courseFeeConfig.findMany.mockResolvedValue([
+      { id: 'cfg-8', classId: 'cls-8', subjectId: null, batchId: null, name: '8th Standard Fee', amount: new Decimal(1200), billingPeriod: 'MONTHLY', allowedDiscounts: [], isActive: true },
+      { id: 'cfg-9', classId: 'cls-9', subjectId: null, batchId: null, name: '9th Standard Fee', amount: new Decimal(1200), billingPeriod: 'MONTHLY', allowedDiscounts: [], isActive: true },
+      { id: 'cfg-6', classId: 'cls-6', subjectId: null, batchId: null, name: '6th Standard Fee', amount: new Decimal(900), billingPeriod: 'MONTHLY', allowedDiscounts: [], isActive: true },
+    ]);
+
+    const consolidated: any = await feesService.getConsolidatedStudentAccounts({
+      billingCycle: 'December 2026',
+    });
+
+    const shaswantRow = consolidated.items.find((i: any) => i.id === 'stu-shaswant');
+    expect(shaswantRow.enrolledCourses.map((c: any) => c.courseName)).toEqual(['8th Standard']);
+    expect(shaswantRow.consolidatedBilled).toBe(1200);
+    expect(shaswantRow.consolidatedBalance).toBe(1200);
+
+    const mukunthanRow = consolidated.items.find((i: any) => i.id === 'stu-mukunthan');
+    expect(mukunthanRow.enrolledCourses.map((c: any) => c.courseName)).toEqual(['6th Standard']);
+    expect(mukunthanRow.consolidatedBilled).toBe(900);
+
+    // Inspecting Shaswant's detailed December 2026 account also excludes the stale 9th Standard invoice
+    const shaswantDetail: any = await feesService.getStudentFeeAccount('stu-shaswant', 'December 2026');
+    expect(shaswantDetail.courseFees.map((f: any) => f.courseName)).toEqual(['8th Standard']);
+    expect(shaswantDetail.consolidatedAccount.consolidatedNetPayable).toBe(1200);
+  });
 });
