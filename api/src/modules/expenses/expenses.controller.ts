@@ -35,7 +35,12 @@ export class ExpensesController {
    */
   @Post()
   @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
-  @UseInterceptors(FileInterceptor('proof'))
+  @UseInterceptors(FileInterceptor('proof', {
+    limits: {
+      fileSize: 10 * 1024 * 1024,
+      files: 1,
+    },
+  }))
   async create(
     @Body() dto: CreateExpenseDto,
     @UploadedFile() file: any,
@@ -120,7 +125,12 @@ export class ExpensesController {
    */
   @Post(':id/proof')
   @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
-  @UseInterceptors(FileInterceptor('proof'))
+  @UseInterceptors(FileInterceptor('proof', {
+    limits: {
+      fileSize: 10 * 1024 * 1024,
+      files: 1,
+    },
+  }))
   async uploadProof(
     @Param('id') id: string,
     @UploadedFile() file: any,

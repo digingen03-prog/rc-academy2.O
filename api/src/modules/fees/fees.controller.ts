@@ -360,7 +360,12 @@ export class FeesController {
 
   @Post('payments/:id/proof')
   @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', {
+    limits: {
+      fileSize: 10 * 1024 * 1024,
+      files: 1,
+    },
+  }))
   async uploadPaymentProof(
     @Param('id') paymentId: string,
     @UploadedFile() file: any,
