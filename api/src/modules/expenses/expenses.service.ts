@@ -374,6 +374,34 @@ export class ExpensesService {
   /**
    * Generates view/download URL for the expense proof attachment.
    */
+  async getAuthorizedLocalProofFile(key: string, user: any) {
+    const allowedRoles = [
+      'SUPER_ADMIN',
+      'ACADEMY_ADMIN',
+      'ACCOUNTANT',
+    ];
+
+    if (!user?.id || !Array.isArray(user.roles) ||
+        !user.roles.some((role: string) => allowedRoles.includes(role))) {
+      throw new ForbiddenException('Expense proof access denied');
+    }
+
+    if (typeof key !== 'string' || !key.trim()) {
+      throw new BadRequestException('Invalid proof key');
+    }
+
+    const expense = await this.prisma.expense.findFirst({
+      where: { proofObjectKey: key },
+      select: { id: true },
+    });
+
+    if (!expense) {
+      throw new NotFoundException('Expense proof not found');
+    }
+
+    return this.s3StorageService.getLocalFileBuffer(key);
+  }
+
   async getProofUrl(id: string, user: any) {
     const expense = await this.findOne(id);
 

@@ -64,8 +64,13 @@ export class ExpensesController {
    * Streams local proof attachment if local storage driver is active.
    */
   @Get('proofs/local-file')
-  async getLocalProofFile(@Query('key') key: string, @Res() res: Response) {
-    const { buffer, mimeType } = this.expensesService.getS3StorageService().getLocalFileBuffer(key);
+  @Roles(UserRoleType.SUPER_ADMIN, UserRoleType.ACADEMY_ADMIN, UserRoleType.ACCOUNTANT)
+  async getLocalProofFile(
+    @Query('key') key: string,
+    @CurrentUser() user: any,
+    @Res() res: Response,
+  ) {
+    const { buffer, mimeType } = await this.expensesService.getAuthorizedLocalProofFile(key, user);
     res.setHeader('Content-Type', mimeType);
     res.setHeader('Content-Disposition', 'inline');
     res.send(buffer);

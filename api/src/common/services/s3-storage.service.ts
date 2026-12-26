@@ -185,9 +185,10 @@ export class S3StorageService {
 
     // Local Driver Fallback (when STORAGE_DRIVER=local)
     try {
-      const targetDir = path.join(this.localRoot, path.dirname(objectKey));
+      const targetFilePath = this.resolveLocalPath(objectKey);
+      const targetDir = path.dirname(targetFilePath);
       fs.mkdirSync(targetDir, { recursive: true });
-      const targetFilePath = path.join(this.localRoot, objectKey);
+      this.resolveLocalPath(objectKey);
       fs.writeFileSync(targetFilePath, params.buffer);
       this.logger.log(`Saved payment proof locally: ${targetFilePath}`);
 
@@ -310,9 +311,10 @@ export class S3StorageService {
 
     // Local Driver Fallback (when STORAGE_DRIVER=local)
     try {
-      const targetDir = path.join(this.localRoot, path.dirname(objectKey));
+      const targetFilePath = this.resolveLocalPath(objectKey);
+      const targetDir = path.dirname(targetFilePath);
       fs.mkdirSync(targetDir, { recursive: true });
-      const targetFilePath = path.join(this.localRoot, objectKey);
+      this.resolveLocalPath(objectKey);
       fs.writeFileSync(targetFilePath, params.buffer);
       this.logger.log(`Saved expense proof locally: ${targetFilePath}`);
 
@@ -332,12 +334,72 @@ export class S3StorageService {
   /**
    * Helper to retrieve local file buffer if local driver is active
    */
+  private resolveLocalPath(objectKey: string): string {
+    if (
+      typeof objectKey !== 'string' ||
+      !objectKey ||
+      objectKey.includes('\0') ||
+      objectKey.includes('\\') ||
+      path.isAbsolute(objectKey) ||
+      /^[A-Za-z]:/.test(objectKey) ||
+      objectKey.split('/').some(
+        part => !part || part === '.' || part === '..'
+      )
+    ) {
+      throw new BadRequestException('Invalid storage object key');
+    }
+
+    const root = path.resolve(this.localRoot);
+    const fullPath = path.resolve(root, objectKey);
+    const relative = path.relative(root, fullPath);
+
+    if (
+      !relative ||
+      relative === '..' ||
+      relative.startsWith('..' + path.sep) ||
+      path.isAbsolute(relative)
+    ) {
+      throw new BadRequestException('Invalid storage path');
+    }
+
+    let current = root;
+
+    for (const segment of ['', ...relative.split(path.sep)]) {
+      if (segment) current = path.join(current, segment);
+
+      try {
+        if (fs.lstatSync(current).isSymbolicLink()) {
+          throw new BadRequestException(
+            'Symbolic links are not allowed in storage paths'
+          );
+        }
+      } catch (error: any) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+
+    return fullPath;
+  }
+
   getLocalFileBuffer(objectKey: string): { buffer: Buffer; mimeType: string } {
-    const safeKey = path.normalize(objectKey).replace(/^(\.\.[\/\\])+/, '');
-    const fullPath = path.join(this.localRoot, safeKey);
+    if (this.storageDriver === 's3') {
+      throw new BadRequestException('Local file access is disabled');
+    }
+
+    const fullPath = this.resolveLocalPath(objectKey);
     if (!fs.existsSync(fullPath)) {
       throw new BadRequestException('File not found in local storage');
     }
+    const stat = fs.statSync(fullPath);
+
+    if (!stat.isFile()) {
+      throw new BadRequestException('Invalid storage file');
+    }
+
+    if (stat.size > 10 * 1024 * 1024) {
+      throw new BadRequestException('File exceeds maximum size limit');
+    }
+
     const buffer = fs.readFileSync(fullPath);
     const { detectedMimeType } = this.validateFileSignatureAndSize(buffer, 'application/octet-stream');
     return { buffer, mimeType: detectedMimeType };
@@ -365,8 +427,7 @@ export class S3StorageService {
 
     // Local Driver Fallback
     try {
-      const safeKey = path.normalize(objectKey).replace(/^(\.\.[\/\\])+/, '');
-      const fullPath = path.join(this.localRoot, safeKey);
+      const fullPath = this.resolveLocalPath(objectKey);
       if (fs.existsSync(fullPath)) {
         fs.unlinkSync(fullPath);
         this.logger.log(`Deleted local payment proof: ${fullPath}`);

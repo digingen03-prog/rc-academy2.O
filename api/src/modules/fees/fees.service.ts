@@ -5067,6 +5067,10 @@ export class FeesService {
     return this.feesProofService.getPaymentProofUrl(paymentId, user);
   }
 
+  async getAuthorizedLocalProofFile(key: string, user: any) {
+    return this.feesProofService.getAuthorizedLocalProofFile(key, user);
+  }
+
   getS3StorageService(): S3StorageService {
     return this.feesProofService.getS3StorageService();
   }

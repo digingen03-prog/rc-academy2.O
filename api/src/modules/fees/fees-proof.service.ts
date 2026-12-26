@@ -163,6 +163,36 @@ export class FeesProofService {
     };
   }
 
+  async getAuthorizedLocalProofFile(key: string, user: any) {
+    const allowedRoles = [
+      'SUPER_ADMIN',
+      'ACADEMY_ADMIN',
+      'ACCOUNTANT',
+      'TEACHER',
+      'STAFF',
+    ];
+
+    if (!user?.id || !Array.isArray(user.roles) ||
+        !user.roles.some((role: string) => allowedRoles.includes(role))) {
+      throw new ForbiddenException('Payment proof access denied');
+    }
+
+    if (typeof key !== 'string' || !key.trim()) {
+      throw new BadRequestException('Invalid proof key');
+    }
+
+    const payment = await this.prisma.payment.findFirst({
+      where: { proofObjectKey: key },
+      select: { id: true },
+    });
+
+    if (!payment) {
+      throw new NotFoundException('Payment proof not found');
+    }
+
+    return this.s3StorageService.getLocalFileBuffer(key);
+  }
+
   getS3StorageService(): S3StorageService {
     return this.s3StorageService;
   }
